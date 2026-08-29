@@ -1,0 +1,12 @@
+jar {
+    manifest {
+        attributes(
+            'Manifest-Version': '1.0',
+            'Implementation-Title': 'MyBatis Fluent Query Builder',
+            'Implementation-Version': version,
+            'Implementation-Vendor': 'az.mbm',
+            'Created-By': 'Gradle',
+            'Build-Timestamp': new java.text.SimpleDateFormat('yyyy-MM-dd HH:mm:ss').format(new java.util.Date())
+        )
+    }
+}

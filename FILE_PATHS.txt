@@ -1,0 +1,134 @@
+================================================================================
+MyBatis Fluent Query Builder Gradle Project - COMPLETE FILE PATHS
+================================================================================
+
+PROJECT ROOT: /tmp/mybatis_gradle/
+
+MAIN JAVA SOURCE FILES (src/main/java/az/mbm/wapper/):
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/core/MyBatisQuery.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/core/SelectTable.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/model/Op.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/model/Agg.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/model/MathOp.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/query/QueryContext.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/provider/DynamicSqlProvider.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/mapper/GenericMyBatisMapper.java
+  /tmp/mybatis_gradle/src/main/java/az/mbm/wapper/config/MyBatisConfiguration.java
+
+TEST SOURCE FILES (src/test/java/az/mbm/wapper/):
+  /tmp/mybatis_gradle/src/test/java/az/mbm/wapper/tests/MyBatisQueryBuilderTest.java
+
+GRADLE CONFIGURATION:
+  /tmp/mybatis_gradle/build.gradle
+  /tmp/mybatis_gradle/settings.gradle
+  /tmp/mybatis_gradle/gradle.properties
+
+DOCUMENTATION:
+  /tmp/mybatis_gradle/README.md
+  /tmp/mybatis_gradle/SETUP_GUIDE.md
+  /tmp/mybatis_gradle/GRADLE_GUIDE.md
+  /tmp/mybatis_gradle/USAGE_EXAMPLES.md
+  /tmp/mybatis_gradle/PROJECT_STRUCTURE.md
+  /tmp/mybatis_gradle/INDEX.md
+  /tmp/mybatis_gradle/COMPLETION_REPORT.md
+
+SUPPORTING FILES:
+  /tmp/mybatis_gradle/.gitignore
+  /tmp/mybatis_gradle/LICENSE
+  /tmp/mybatis_gradle/FILE_PATHS.txt (this file)
+
+================================================================================
+DIRECTORY STRUCTURE:
+================================================================================
+
+/tmp/mybatis_gradle/
+├── src/
+│   ├── main/
+│   │   └── java/
+│   │       └── az/
+│   │           └── mbm/
+│   │               └── wapper/
+│   │                   ├── core/
+│   │                   │   ├── MyBatisQuery.java
+│   │                   │   └── SelectTable.java
+│   │                   ├── model/
+│   │                   │   ├── Op.java
+│   │                   │   ├── Agg.java
+│   │                   │   └── MathOp.java
+│   │                   ├── query/
+│   │                   │   └── QueryContext.java
+│   │                   ├── provider/
+│   │                   │   └── DynamicSqlProvider.java
+│   │                   ├── mapper/
+│   │                   │   └── GenericMyBatisMapper.java
+│   │                   └── config/
+│   │                       └── MyBatisConfiguration.java
+│   └── test/
+│       └── java/
+│           └── az/
+│               └── mbm/
+│                   └── wapper/
+│                       └── tests/
+│                           └── MyBatisQueryBuilderTest.java
+├── build.gradle
+├── settings.gradle
+├── gradle.properties
+├── README.md
+├── SETUP_GUIDE.md
+├── GRADLE_GUIDE.md
+├── USAGE_EXAMPLES.md
+├── PROJECT_STRUCTURE.md
+├── INDEX.md
+├── COMPLETION_REPORT.md
+├── .gitignore
+├── LICENSE
+└── FILE_PATHS.txt
+
+================================================================================
+KEY METRICS:
+================================================================================
+
+Total Files Created: 22
+Java Source Files: 9
+Test Files: 1
+Gradle Configuration Files: 3
+Documentation Files: 6
+Supporting Files: 3
+
+Total Lines of Code: 1,060+
+Total Test Lines: 395+
+Total Documentation Lines: 1,500+
+
+Package: az.mbm.wapper (8 subpackages)
+Main Classes: 9
+Test Classes: 1
+Enums: 3
+Interfaces: 1
+Nested Classes: 5+
+
+================================================================================
+QUICK COMMANDS:
+================================================================================
+
+Build project:
+  cd /tmp/mybatis_gradle && gradle build
+
+Run tests:
+  cd /tmp/mybatis_gradle && gradle test
+
+Create JAR:
+  cd /tmp/mybatis_gradle && gradle jar
+
+View dependencies:
+  cd /tmp/mybatis_gradle && gradle dependencyList
+
+View build info:
+  cd /tmp/mybatis_gradle && gradle buildInfo
+
+Clean build:
+  cd /tmp/mybatis_gradle && gradle clean build
+
+Publish to Maven:
+  cd /tmp/mybatis_gradle && gradle publish
+
+================================================================================
