@@ -1,0 +1,74 @@
+plugins {
+    id 'java'
+    id 'maven-publish'
+}
+
+group = 'az.mbm'
+version = '1.0.0'
+description = 'MyBatis SQL Generate - Fluent Query Builder'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+    
+    withSourcesJar()
+    withJavadocJar()
+}
+
+dependencies {
+    // MyBatis
+    implementation 'org.mybatis:mybatis:3.5.13'
+
+    // Logging
+    implementation 'org.slf4j:slf4j-api:2.0.9'
+    implementation 'org.slf4j:slf4j-simple:2.0.9'
+
+    // Testing
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'com.h2database:h2:2.2.224'
+}
+
+tasks.named('test') {
+    useJUnit()
+    testLogging {
+        events "passed", "skipped", "failed"
+        exceptionFormat "full"
+    }
+}
+
+// Maven Publishing Configuration
+publishing {
+    publications {
+        maven(MavenPublication) {
+            groupId = 'az.mbm'
+            artifactId = 'mybatis-fluent-builder'
+            version = '1.0.0'
+            
+            from components.java
+            
+            pom {
+                name = 'MyBatis Fluent Query Builder'
+                description = 'A powerful fluent API for building dynamic SQL queries with MyBatis'
+            }
+        }
+    }
+}
+
+// Model Generator Task
+task generateModels(type: JavaExec) {
+    description = 'Generate model classes from database'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'az.mbm.wapper.generator.GeneratorMain'
+    
+    // Gradle parametrləri
+    if (project.hasProperty('dbUrl')) args += "url=${project.property('dbUrl')}"
+    if (project.hasProperty('dbUser')) args += "username=${project.property('dbUser')}"
+    if (project.hasProperty('dbPass')) args += "password=${project.property('dbPass')}"
+    if (project.hasProperty('modelPackage')) args += "package=${project.property('modelPackage')}"
+    if (project.hasProperty('modelPath')) args += "path=${project.property('modelPath')}"
+    if (project.hasProperty('schemas')) args += "schemas=${project.property('schemas')}"
+}
