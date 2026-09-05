@@ -121,7 +121,7 @@ public class ModelGenerator {
     }
 
     /**
-     * Model class faylı yarad
+     * Model class faylı yarad - TABLE_NAME və column constants ilə
      */
     private void generateModelClass(String tableName, List<ColumnInfo> columns) throws IOException {
         String className = toCamelCase(tableName, true);
@@ -133,6 +133,19 @@ public class ModelGenerator {
         StringBuilder code = new StringBuilder();
         code.append("package ").append(targetPackage).append(";\n\n");
         code.append("public class ").append(className).append(" {\n\n");
+        
+        // ✅ TABLE_NAME constant
+        code.append("    public static final String TABLE_NAME = \"")
+            .append(tableName).append("\";\n\n");
+        
+        // ✅ Column name constants (camelCase)
+        for (ColumnInfo col : columns) {
+            String camelFieldName = toCamelCase(col.getColumnName(), false);
+            String constantName = col.getColumnName().toUpperCase();
+            code.append("    public static final String ").append(constantName)
+                .append(" = \"").append(camelFieldName).append("\";\n");
+        }
+        code.append("\n");
         
         // Fields
         for (ColumnInfo col : columns) {
