@@ -1,7 +1,9 @@
 package az.mbm.wapper.mapper;
 
 import az.mbm.wapper.provider.DynamicSqlProvider;
+import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.SelectProvider;
+import org.apache.ibatis.annotations.UpdateProvider;
 
 import java.util.List;
 import java.util.Map;
@@ -26,4 +28,16 @@ public interface GenericMyBatisMapper {
      */
     @SelectProvider(type = DynamicSqlProvider.class, method = "buildCountSql")
     Integer countDynamic(Map<String, Object> context);
+
+    /**
+     * MyBatisInsert-in qurduğu INSERT statement-i (kontekst: sql, params, kind)
+     */
+    @InsertProvider(type = DynamicSqlProvider.class, method = "buildWriteSql")
+    int insertDynamic(Map<String, Object> context);
+
+    /**
+     * MyBatisUpdate-in qurduğu UPDATE statement-i (kontekst: sql, params, kind)
+     */
+    @UpdateProvider(type = DynamicSqlProvider.class, method = "buildWriteSql")
+    int updateDynamic(Map<String, Object> context);
 }

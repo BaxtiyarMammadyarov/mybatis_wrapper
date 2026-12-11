@@ -102,6 +102,26 @@ r.getTotalCount();  // withCount() ilə
 | `execute()` | default SqlSession (Spring-də avtomatik) |
 | `execute(sqlSession)` | öz session-unuz |
 
+## INSERT
+
+```java
+MyBatisInsert.into(T.TABLE_NAME).row(model).execute();                     // bütün sahələr
+MyBatisInsert.into(T.TABLE_NAME).rows(list).skipNulls().batchSize(500).execute();
+MyBatisInsert.into(T.TABLE_NAME).value(T.Col.ID, id).value(T.Col.STATUS, "A").execute();
+```
+`exclude(cols...)` · `skipNulls()` → null əvəzinə DEFAULT · bir neçə hissə atomik deyil → `@Transactional`
+
+## UPDATE
+
+```java
+MyBatisUpdate.table(T.TABLE_NAME)
+    .set(T.Col.STATUS, "D")                    // setIfNotNull / setAll(model).exclude(T.Col.ID)
+    .where(T.ID, Op.EQUAL, id)                 // null / "" / boş list -> InvalidQueryException
+    .whereIsNull(T.Col.DELETED_AT)             // NULL yoxlaması yalnız belə
+    .execute();                                // yenilənən sətir sayı
+```
+WHERE yoxdursa və ya `set` yoxdursa → `InvalidQueryException`; DB-yə heç nə getmir.
+
 ## Konfiqurasiya (application.yaml)
 
 ```yaml

@@ -72,6 +72,14 @@ MyBatis Fluent: default SqlSession quruldu (show-sql=false)
 Default session Spring-in `SqlSessionTemplate`-idir: thread-safe-dir və `@Transactional`-a qoşulur.
 Eyni transaction daxilindəki sorğular eyni bağlantını istifadə edir.
 
+### INSERT / UPDATE və transaction
+
+`MyBatisInsert` və `MyBatisUpdate` eyni default session-u istifadə edir:
+
+- `@Transactional` metodda Spring transaction-ına qoşulur, xətada rollback olunur.
+- Transaction olmadan hər statement dərhal commit olunur. Böyük siyahının insert-i bir neçə statement-ə
+  bölündüyü üçün yarıda xəta olsa, əvvəlki hissələr qalır. Atomik olmalıdırsa `@Transactional` yazın.
+
 ### Bir neçə DataSource / SqlSessionFactory
 
 Bir neçə `SqlSessionFactory` varsa, auto-configuration hansını seçəcəyini bilmir. Default session qurulmur və logda xəbərdarlıq görünür.
@@ -114,7 +122,8 @@ mybatis:
 
 ## Xətaların idarəsi
 
-Kitabxana frontend-dən gələn yanlış parametrlər üçün `InvalidQueryException` atır: naməlum sıralama sahəsi, yanlış istiqamət.
+Kitabxana frontend-dən gələn yanlış parametrlər üçün `InvalidQueryException` atır: naməlum sıralama sahəsi, yanlış istiqamət,
+UPDATE-də dəyəri boş gələn WHERE şərti, INSERT/UPDATE-də yanlış sütun adı.
 Bunu 400-ə çevirin:
 
 ```java

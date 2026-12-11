@@ -30,6 +30,14 @@ public class DynamicSqlProvider {
         return sql;
     }
 
+    /** MyBatisInsert / MyBatisUpdate artıq hazır SQL qurur; burada yalnız loglanır və qaytarılır */
+    @SuppressWarnings("unchecked")
+    public static String buildWriteSql(Map<String, Object> context) {
+        String sql = (String) context.get("sql");
+        SqlLogging.logSql(String.valueOf(context.get("kind")), sql, (Map<String, Object>) context.get("params"));
+        return sql;
+    }
+
     @SuppressWarnings("unchecked")
     public static String buildCountSql(Map<String, Object> context) {
         QueryContext query = (QueryContext) context.get("query");

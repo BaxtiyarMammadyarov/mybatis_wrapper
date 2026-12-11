@@ -1,6 +1,6 @@
 # İstifadə Kılavuzu
 
-Bu sənəd `MyBatisQuery` API-sini tam izah edir. Qurulma üçün [README.md](README.md), Spring təfərrüatları üçün
+Bu sənəd `MyBatisQuery` (SELECT), `MyBatisInsert` və `MyBatisUpdate` API-sini tam izah edir. Qurulma üçün [README.md](README.md), Spring təfərrüatları üçün
 [SPRING_INTEGRATION.md](SPRING_INTEGRATION.md), model generasiyası üçün [MODEL_GENERATOR.md](MODEL_GENERATOR.md).
 
 Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFlow`, `Product`, `Warehouse`)
@@ -19,8 +19,10 @@ Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFl
 9. [İcra və nəticə](#9-icra-və-nəticə)
 10. [SQL loglama](#10-sql-loglama)
 11. [Xətalar](#11-xətalar)
-12. [Tam nümunə: hesabat servisi](#12-tam-nümunə-hesabat-servisi)
-13. [Diqqət ediləcək məqamlar](#13-diqqət-ediləcək-məqamlar)
+12. [INSERT](#12-insert)
+13. [UPDATE](#13-update)
+14. [Tam nümunə: hesabat servisi](#14-tam-nümunə-hesabat-servisi)
+15. [Diqqət ediləcək məqamlar](#15-diqqət-ediləcək-məqamlar)
 
 ---
 
@@ -405,7 +407,7 @@ INFO az.mbm.wapper.sql : [count] 30 ms, count=247
 
 | Xəta | Nə vaxt | Tövsiyə |
 |---|---|---|
-| `InvalidQueryException` (`IllegalArgumentException`-dan) | Naməlum sıralama sahəsi, yanlış istiqamət | 400 Bad Request-ə çevirin |
+| `InvalidQueryException` (`IllegalArgumentException`-dan) | Naməlum sıralama sahəsi, yanlış istiqamət; UPDATE-də boş WHERE dəyəri; INSERT/UPDATE-də yanlış sütun adı | 400 Bad Request-ə çevirin |
 | `IllegalStateException` | Default `SqlSession` qurulmayıb | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)` |
 | `BadSqlGrammarException` / `PersistenceException` | SQL-də səhv: naməlum sütun, tip uyğunsuzluğu | Logda SQL-ə baxın ([10](#10-sql-loglama)) |
 
@@ -430,7 +432,148 @@ Tez-tez rast gəlinən SQL xətaları:
 | `column "x" must appear in the GROUP BY clause` | SELECT-dəki sütun GROUP BY-da deyil və aqreqat deyil |
 | `column reference "id" is ambiguous` | JOIN olan sorğuda `Col` sabiti alias-sız yazılıb (`CashFlow.Col.ID`); cədvəl adlı sabit (`CashFlow.ID`) və ya `"t." + CashFlow.Col.ID` yazın |
 
-## 12. Tam nümunə: hesabat servisi
+## 12. INSERT
+
+```java
+// Model obyekti: bütün sahələr bir sütundur (null olanlar da NULL kimi yazılır)
+MyBatisInsert.into(CashFlow.TABLE_NAME).row(cashFlow).execute();
+
+// Çox sətir: INSERT ... VALUES (...), (...), ...  - 500-lük hissələrlə
+int inserted = MyBatisInsert.into(CashFlow.TABLE_NAME)
+    .rows(cashFlowList)
+    .batchSize(500)
+    .execute();
+
+// Əl ilə bir sətir
+MyBatisInsert.into(CashFlow.TABLE_NAME)
+    .value(CashFlow.Col.ID, UUID.randomUUID().toString())
+    .value(CashFlow.Col.STATUS, "A")
+    .value(CashFlow.TOTAL_PRICE, new BigDecimal("12.50"))    // cədvəl adlı sabit də olar
+    .execute();
+```
+
+| Metod | Nə edir |
+|---|---|
+| `into(table)` | `INSERT INTO "table"` |
+| `row(Object)` | Model obyekti (bütün sahələr) və ya `Map` (yalnız verilən açarlar) |
+| `rows(Collection)` | Bir neçə sətir; boş / `null` siyahı → heç nə edilmir, `execute()` `0` qaytarır |
+| `value(column, value)` | Əl ilə qurulan sətrə sütun; bütün `value(...)` çağırışları **eyni** sətrə aiddir |
+| `exclude(columns...)` | Bu sütunlar yazılmır (məs. DB-nin özü yaradan id) |
+| `skipNulls()` | `null` dəyərlər üçün `NULL` əvəzinə `DEFAULT` yazılır, DB-dəki default dəyər tətbiq olunur |
+| `batchSize(n)` | Bir statement-dəki maksimum sətir sayı (default 500) |
+| `build()` | Statement-ləri qurur, icra etmir (`List<WriteStatement>`, `toDebugSql()` ilə SQL) |
+| `execute()` / `execute(session)` | İcra edir, insert olunan sətir sayını qaytarır |
+
+**Sütunlar necə tapılır:**
+
+- **Model obyekti:** `static` və `transient` olmayan bütün sahələr. Sütun adı modelin `Col` sinfindən götürülür
+  (`fkCashItemId` → `fk_cash_item_id`); `Col` yoxdursa camelCase → snake_case.
+- **Map:** açar `"cash_flow.id"`, `"id"`, `"fkCashItemId"` (məs. SELECT nəticəsindən) və ya `"ID"` ola bilər.
+  Bir sətirdə olmayan sütun üçün `DEFAULT` yazılır.
+- Sütun və cədvəl adları dırnaqla yazılır (`"user"`, `"order"` kimi rezerv sözlər də işləyir).
+  Yalnız sadə adlar qəbul olunur (`[A-Za-z_][A-Za-z0-9_$]*`); başqa cədvələ aid sütun (`"other.id"`) `InvalidQueryException` verir.
+  Ona görə Map frontend-dən gəlsə belə SQL injection mümkün deyil.
+
+**Null və default:** standart olaraq model obyektinin bütün sütunları yazılır, `null` olanlar da. Sütunun DB-də
+default dəyəri varsa (`id DEFAULT gen_random_uuid()`, `created_date DEFAULT now()`), `NULL` onu ləğv edir.
+Belə hallarda `skipNulls()` və ya `exclude(...)` istifadə edin.
+
+**Batch:**
+
+- Siyahı `batchSize` sətirlik hissələrə bölünür, hər hissə bir `INSERT ... VALUES (...), (...)` statement-idir.
+- Bir statement-də ən çox 32 000 parametr olur (PostgreSQL JDBC limiti). Sütun çoxdursa hissə avtomatik kiçilir.
+- ⚠️ **Hissələr ayrı statement-lərdir.** Spring-də `@Transactional` olmadan biri xəta versə, əvvəlkilər artıq
+  yazılmış olur. Ya hamısı, ya heç biri lazımdırsa, metodu `@Transactional` edin.
+
+```java
+@Transactional
+public int importFlows(List<CashFlow> flows) {
+    return MyBatisInsert.into(CashFlow.TABLE_NAME).rows(flows).skipNulls().execute();
+}
+```
+
+## 13. UPDATE
+
+```java
+int updated = MyBatisUpdate.table(CashFlow.TABLE_NAME)
+    .set(CashFlow.Col.STATUS, "D")
+    .set(CashFlow.Col.MODIFICATION_DATE, now)
+    .where(CashFlow.ID, Op.EQUAL, dto.getId())                 // null / "" olarsa XƏTA
+    .where(CashFlow.FK_CURRENCY_ID, Op.IN, dto.getCurrencyIds()) // boş list olarsa XƏTA
+    .whereIsNull(CashFlow.Col.FK_REQUEST_ID)                    // NULL yoxlaması açıq yazılır
+    .execute();
+// UPDATE "cash_flow" SET "status" = ?, "modification_date" = ?
+//   WHERE "id" = ? AND "fk_currency_id" IN (?, ?) AND "fk_request_id" IS NULL
+```
+
+### WHERE qaydaları
+
+SELECT-dəki `filter(...)` boş dəyəri **atlayır**. UPDATE-in `where(...)`-i isə atlamır, **xəta verir**:
+yazılan şərtlərin hamısı dəyərlə gəlməlidir, biri belə gəlməsə UPDATE icra olunmur.
+
+| Vəziyyət | Nəticə |
+|---|---|
+| Heç bir `where(...)` yoxdur | `InvalidQueryException`: bütün cədvəli yeniləmək qadağandır |
+| Dəyər `null`, `""`, yalnız boşluq | `InvalidQueryException` |
+| `IN` üçün boş kolleksiya / massiv və ya `null` element | `InvalidQueryException` |
+| `BETWEEN` sərhədlərindən biri `null` | `InvalidQueryException` |
+| Heç bir `set(...)` yoxdur | `InvalidQueryException` |
+| `NULL` yoxlamaq lazımdır | `whereIsNull(column)` / `whereIsNotNull(column)`; `where(col, EQUAL, null)` xəta verir |
+
+Xəta mesajı boş gələn **bütün** şərtləri sadalayır və DB-yə heç bir sorğu getmir:
+
+```
+UPDATE cash_flow: WHERE şərtinin dəyəri boşdur: [cash_flow.id, cash_flow.fk_request_id].
+Heç bir sətir yenilənmədi. NULL yoxlamaq üçün whereIsNull(...) istifadə edin.
+```
+
+`InvalidQueryException` `QueryExceptionHandler` ilə 400-ə çevrilir ([11](#11-xətalar)).
+
+### Metodlar
+
+| Metod | Nə edir |
+|---|---|
+| `table(table)` | `UPDATE "table"` |
+| `set(column, value)` | `SET column = value`; `value` `null` → `NULL` |
+| `setIfNotNull(column, value)` | `value` `null` deyilsə SET edir, `null`-dırsa sütun dəyişmir (PATCH üçün) |
+| `setAll(Object)` | Model obyektinin / Map-in bütün sütunlarını SET edir |
+| `exclude(columns...)` | `setAll` bu sütunları dəyişmir (id, created_date ...) |
+| `skipNulls()` | `setAll` `null` sahələri dəyişmir |
+| `where(column, Op, value)` | Məcburi dəyərli şərt; `EQUAL`, `NOT_EQUAL`, `>`, `<`, `LIKE`, `IN`, `NOT_IN`, `BETWEEN` |
+| `whereIsNull(column)` / `whereIsNotNull(column)` | `IS NULL` / `IS NOT NULL` |
+| `build()` | Statement-i qurur və yoxlayır, icra etmir (`WriteStatement`) |
+| `execute()` / `execute(session)` | İcra edir, yenilənən sətir sayını qaytarır |
+
+Şərtlər `AND` ilə birləşir. Ayrıca `set(...)` `setAll(...)`-ın eyni sütununun üzərinə yazılır.
+
+Bütün sətri yeniləmək (id dəyişmədən):
+
+```java
+MyBatisUpdate.table(CashFlow.TABLE_NAME)
+    .setAll(cashFlow)
+    .exclude(CashFlow.Col.ID, CashFlow.Col.CREATED_DATE)
+    .where(CashFlow.ID, Op.EQUAL, cashFlow.getId())
+    .execute();
+```
+
+Qismən yeniləmə (DTO-da gələn sahələr):
+
+```java
+MyBatisUpdate.table(Product.TABLE_NAME)
+    .setIfNotNull(Product.Col.PRODUCT_NAME, dto.getProductName())
+    .setIfNotNull(Product.Col.PRODUCT_BARCODE, dto.getBarcode())
+    .where(Product.ID, Op.EQUAL, dto.getId())
+    .execute();   // heç bir sahə gəlməyibsə: "yenilənəcək sütun yoxdur"
+```
+
+> Yenilənən sətir sayını yoxlamaq tövsiyə olunur: `if (updated == 0) throw new NotFoundException(...)`.
+
+### Transaction və commit
+
+- **Spring:** `@Transactional` metodda transaction-a qoşulur. Transaction yoxdursa hər statement dərhal commit olunur (`SqlSessionTemplate`).
+- **Spring-siz:** `execute(session)`-dan sonra `session.commit()` sizin işinizdir.
+
+## 14. Tam nümunə: hesabat servisi
 
 Custom alias, hesablanmış sütunlar, dinamik sıralama və səhifələmə bir yerdə:
 
@@ -483,7 +626,7 @@ public class WarehouseFlowReportService {
 
 Eyni hesabatın siyahı və cəm sorğusu (alias-sız) üçün: `cheweek_my_batis` layihəsindəki `CashFlowReportService`.
 
-## 13. Diqqət ediləcək məqamlar
+## 15. Diqqət ediləcək məqamlar
 
 | Mövzu | Nə bilməli | Tövsiyə |
 |---|---|---|

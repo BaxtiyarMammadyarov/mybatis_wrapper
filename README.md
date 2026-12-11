@@ -22,9 +22,20 @@ result.getList();        // [{id: "...", operationDate: 20260911154600, fkOperat
 result.getTotalCount();  // 337
 ```
 
+```java
+MyBatisInsert.into(CashFlow.TABLE_NAME).rows(flows).batchSize(500).execute();
+
+MyBatisUpdate.table(CashFlow.TABLE_NAME)
+    .set(CashFlow.Col.STATUS, "D")
+    .where(CashFlow.ID, Op.EQUAL, dto.getId())   // null olarsa InvalidQueryException, UPDATE icra olunmur
+    .execute();
+```
+
 ## Xüsusiyyətlər
 
 - **Fluent API:** select, join, filter, group by, having, order by, səhifələmə.
+- **INSERT / UPDATE:** model obyektindən bütün sütunlarla insert, çox sətirli batch insert; WHERE-i məcburi və sərt olan update
+  (şərtin dəyəri boş gələrsə xəta, bütün cədvəl heç vaxt yenilənmir).
 - **Təhlükəsiz SQL:** bütün dəyərlər parametr kimi ötürülür. Frontend-dən gələn sıralama sahələri yalnız SELECT siyahısından qəbul olunur.
 - **Boş filtrlər avtomatik atlanır:** `null`, `""` və boş kolleksiya. `if` yazmağa ehtiyac yoxdur.
 - **Model generator:** DB-dən model sinifləri və sütun sabitləri (`CashFlow.ID`, `CashFlow.Col.ID`) yaradır. DB tipi → Java tipi xəritəsi konfiqurasiya olunur.

@@ -5,6 +5,15 @@
 Versiya nömrəsi dəyişməyib, amma aşağıdakı dəyişikliklər mövcud kodu təsir edir.
 **⚠️** ilə işarələnənlər geriyə uyğun deyil.
 
+### INSERT / UPDATE (yeni)
+
+- **`MyBatisInsert`:** `row(model / Map)`, `rows(list)`, `value(column, value)`, `exclude`, `skipNulls` (null → `DEFAULT`),
+  `batchSize` (default 500, parametr limiti 32 000-ə görə avtomatik azalır). Çox sətir `INSERT ... VALUES (...), (...)` ilə.
+- **`MyBatisUpdate`:** `set`, `setIfNotNull`, `setAll(model).exclude(...)`, `where`, `whereIsNull`, `whereIsNotNull`.
+  WHERE məcburidir; dəyəri `null` / boş / boş kolleksiya olan şərt `InvalidQueryException` verir və UPDATE icra olunmur.
+- INSERT/UPDATE-də sütun və cədvəl adları yoxlanılır və dırnaqla yazılır.
+- `GenericMyBatisMapper`-ə `insertDynamic` və `updateDynamic` əlavə olundu.
+
 ### Model generator
 
 - ⚠️ **Sütun sabitləri cədvəl adını daşıyır:** `CashFlow.ID = "cash_flow.id"`.
