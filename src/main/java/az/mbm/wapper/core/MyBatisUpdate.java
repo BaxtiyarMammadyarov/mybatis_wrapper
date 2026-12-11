@@ -25,6 +25,8 @@ import java.util.*;
  *     .whereIsNull(CashFlow.Col.FK_REQUEST_ID)
  *     .execute();
  * </pre>
+ *
+ * Optimistic kilid: optimisticLock(versionColumn, expectedVersion) - bax həmin metod.
  */
 public final class MyBatisUpdate {
 
@@ -35,6 +37,13 @@ public final class MyBatisUpdate {
     private final Set<String> excluded = new LinkedHashSet<>();
     private final List<Condition> conditions = new ArrayList<>();
     private boolean skipNulls;
+
+    // Optimistic kilid
+    private String versionColumn;
+    private String versionOriginal;
+    private Object expectedVersion;
+    private Object newVersion;
+    private boolean incrementVersion;
 
     private MyBatisUpdate(String table) {
         this.quotedTable = WriteSupport.quotedTable(table);
@@ -112,6 +121,46 @@ public final class MyBatisUpdate {
         return where(column, Op.IS_NOT_NULL, null);
     }
 
+    // ---------- Optimistic lock ----------
+
+    /**
+     * Optimistic kilid, ədədi version sütunu ilə:
+     * <pre>
+     * SET ..., "version" = "version" + 1 WHERE &lt;sizin şərtləriniz&gt; AND "version" = :expectedVersion
+     * </pre>
+     * Heç bir sətir yenilənməsə (başqası artıq dəyişib və ya silib) execute() OptimisticLockException atır.
+     * expectedVersion null olarsa - digər WHERE dəyərləri kimi - InvalidQueryException.
+     * Ən azı bir başqa where(...) (adətən id) məcburidir. Version sütunu set / setAll-dan avtomatik çıxarılır.
+     */
+    public MyBatisUpdate optimisticLock(String versionColumn, Object expectedVersion) {
+        return defineVersion(versionColumn, expectedVersion, null, true);
+    }
+
+    /**
+     * Optimistic kilid, yeni dəyəri özünüz verdiyiniz version / token ilə (məs. modification_date):
+     * <pre>
+     * SET ..., "modification_date" = :newVersion WHERE &lt;şərtlər&gt; AND "modification_date" = :expectedVersion
+     * </pre>
+     */
+    public MyBatisUpdate optimisticLock(String versionColumn, Object expectedVersion, Object newVersion) {
+        if (newVersion == null) {
+            throw new InvalidQueryException("UPDATE " + table + ": optimisticLock üçün yeni version dəyəri null ola bilməz");
+        }
+        return defineVersion(versionColumn, expectedVersion, newVersion, false);
+    }
+
+    private MyBatisUpdate defineVersion(String column, Object expected, Object newValue, boolean increment) {
+        if (this.versionColumn != null) {
+            throw new IllegalStateException("UPDATE " + table + ": optimisticLock artıq verilib (" + versionOriginal + ")");
+        }
+        this.versionColumn = WriteSupport.column(table, column);
+        this.versionOriginal = column;
+        this.expectedVersion = expected;
+        this.newVersion = newValue;
+        this.incrementVersion = increment;
+        return this;
+    }
+
     // ---------- build / execute ----------
 
     /** Statement-i qurur və yoxlayır (icra etmir). Qaydalar pozulubsa InvalidQueryException. */
@@ -126,15 +175,22 @@ public final class MyBatisUpdate {
             values.putAll(rowValues);
         }
         values.putAll(sets);
-        if (values.isEmpty()) {
+        if (versionColumn != null) {
+            values.remove(versionColumn);   // version-u kitabxana idarə edir
+        }
+        if (values.isEmpty() && versionColumn == null) {
             throw new InvalidQueryException("UPDATE " + table + ": yenilənəcək sütun yoxdur (set / setAll)");
         }
         if (conditions.isEmpty()) {
             throw new InvalidQueryException("UPDATE " + table
                     + ": WHERE şərti yoxdur. Bütün cədvəli yeniləmək qadağandır; where(...) əlavə edin.");
         }
+        List<Condition> allConditions = new ArrayList<>(conditions);
+        if (versionColumn != null) {
+            allConditions.add(new Condition(versionOriginal, versionColumn, Op.EQUAL, expectedVersion));
+        }
         List<String> missing = new ArrayList<>();
-        for (Condition condition : conditions) {
+        for (Condition condition : allConditions) {
             if (!condition.hasValue()) {
                 missing.add(condition.original);
             }
@@ -151,9 +207,14 @@ public final class MyBatisUpdate {
             sql.append(i++ > 0 ? ", " : "")
                .append(WriteSupport.quote(entry.getKey())).append(" = ").append(param(params, entry.getValue()));
         }
+        if (versionColumn != null) {
+            String col = WriteSupport.quote(versionColumn);
+            sql.append(i > 0 ? ", " : "").append(col).append(" = ")
+               .append(incrementVersion ? col + " + 1" : param(params, newVersion));
+        }
         sql.append(" WHERE ");
-        for (int c = 0; c < conditions.size(); c++) {
-            sql.append(c > 0 ? " AND " : "").append(conditions.get(c).render(params));
+        for (int c = 0; c < allConditions.size(); c++) {
+            sql.append(c > 0 ? " AND " : "").append(allConditions.get(c).render(params));
         }
         return new WriteStatement("update", sql.toString(), params);
     }
@@ -163,12 +224,18 @@ public final class MyBatisUpdate {
         return execute(MyBatisQuerySession.get());
     }
 
-    /** Verilən session ilə. Spring-siz session-da commit sizin işinizdir: session.commit(). */
+    /**
+     * Verilən session ilə. Spring-siz session-da commit sizin işinizdir: session.commit().
+     * optimisticLock verilibsə və heç bir sətir yenilənməyibsə OptimisticLockException.
+     */
     public int execute(SqlSession session) {
         WriteStatement statement = build();
         long start = System.nanoTime();
         int affected = session.getMapper(GenericMyBatisMapper.class).updateDynamic(statement.toContext());
         SqlLogging.logResult("update", (System.nanoTime() - start) / 1_000_000, affected + " rows");
+        if (versionColumn != null && affected == 0) {
+            throw new OptimisticLockException(table, versionColumn, expectedVersion);
+        }
         return affected;
     }
 

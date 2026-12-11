@@ -2,6 +2,8 @@ package az.mbm.wapper.query;
 
 import az.mbm.wapper.model.Op;
 import az.mbm.wapper.model.Agg;
+import az.mbm.wapper.model.LockMode;
+import az.mbm.wapper.model.LockWait;
 import java.util.*;
 
 /**
@@ -20,6 +22,10 @@ public class QueryContext {
     private List<OrderByColumn> orderByColumns = new ArrayList<>();
     private List<Map<String, String>> requestedOrders = new ArrayList<>();
     private List<OrderByColumn> defaultOrders = new ArrayList<>();
+    // Pessimistic kilid: SELECT ... FOR UPDATE [OF ...] [NOWAIT | SKIP LOCKED]
+    private LockMode lockMode;
+    private LockWait lockWait = LockWait.WAIT;
+    private List<String> lockOf = new ArrayList<>();
     private Integer pageNumber;
     private Integer pageSize;
     private String limitParamKey;
@@ -169,6 +175,26 @@ public class QueryContext {
     }
 
     // Nested classes for different components
+    public LockMode getLockMode() {
+        return lockMode;
+    }
+
+    public void setLockMode(LockMode lockMode) {
+        this.lockMode = lockMode;
+    }
+
+    public LockWait getLockWait() {
+        return lockWait;
+    }
+
+    public void setLockWait(LockWait lockWait) {
+        this.lockWait = lockWait;
+    }
+
+    public List<String> getLockOf() {
+        return lockOf;
+    }
+
     public static class JoinClause {
         public enum JoinType {
             INNER("INNER JOIN"),

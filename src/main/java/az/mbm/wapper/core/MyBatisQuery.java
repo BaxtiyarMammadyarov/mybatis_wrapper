@@ -2,6 +2,8 @@ package az.mbm.wapper.core;
 
 import az.mbm.wapper.model.Op;
 import az.mbm.wapper.model.Agg;
+import az.mbm.wapper.model.LockMode;
+import az.mbm.wapper.model.LockWait;
 import az.mbm.wapper.model.MathOp;
 import az.mbm.wapper.query.QueryContext;
 import az.mbm.wapper.query.QueryContext.JoinClause;
@@ -135,6 +137,55 @@ public class MyBatisQuery {
 
     public MyBatisQuery distinct() {
         context.setDistinct(true);
+        return this;
+    }
+
+
+    // ============ Pessimistic Lock (SELECT ... FOR UPDATE) ============
+
+    /**
+     * SELECT ... FOR UPDATE - seçilən sətirlər transaction bitənə qədər kilidlənir; başqa əməliyyatlar
+     * onları dəyişmək / kilidləmək üçün gözləyir. Transaction (@Transactional) tələb olunur, əks halda execute() xəta verir.
+     * JOIN varsa default olaraq yalnız əsas cədvəl kilidlənir (bax lockOf).
+     */
+    public MyBatisQuery forUpdate() {
+        return lock(LockMode.UPDATE);
+    }
+
+    /** SELECT ... FOR NO KEY UPDATE - açar sütunları dəyişməyən UPDATE üçün daha yüngül kilid */
+    public MyBatisQuery forNoKeyUpdate() {
+        return lock(LockMode.NO_KEY_UPDATE);
+    }
+
+    /** SELECT ... FOR SHARE - sətirlər transaction bitənə qədər dəyişməsin (oxuyanları bloklamır) */
+    public MyBatisQuery forShare() {
+        return lock(LockMode.SHARE);
+    }
+
+    /** Kilid növünü açıq verir */
+    public MyBatisQuery lock(LockMode mode) {
+        context.setLockMode(Objects.requireNonNull(mode, "mode"));
+        return this;
+    }
+
+    /** Sətir artıq kilidlidirsə gözləmədən xəta ver (Spring: CannotAcquireLockException) */
+    public MyBatisQuery noWait() {
+        context.setLockWait(LockWait.NOWAIT);
+        return this;
+    }
+
+    /** Kilidli sətirləri buraxıb qalanlarını qaytar (növbə emalı, iş paylama) */
+    public MyBatisQuery skipLocked() {
+        context.setLockWait(LockWait.SKIP_LOCKED);
+        return this;
+    }
+
+    /**
+     * Yalnız bu cədvəlləri kilidlə: FOR UPDATE OF t, t1. Cədvəl adı (CashFlow.TABLE_NAME) və ya alias verilə bilər.
+     * Verilməsə: JOIN yoxdursa bütün sorğu, JOIN varsa yalnız əsas (from) cədvəl.
+     */
+    public MyBatisQuery lockOf(String... tablesOrAliases) {
+        context.getLockOf().addAll(Arrays.asList(tablesOrAliases));
         return this;
     }
 
@@ -488,6 +539,11 @@ public class MyBatisQuery {
     public SelectTable execute(SqlSession session) {
         // Sıralama xətalarını MyBatis-ə getməmiş, aydın şəkildə ver (InvalidQueryException)
         az.mbm.wapper.query.OrderByResolver.resolve(context);
+        // Kilid qaydaları və transaction - DB-yə getmədən aydın xəta
+        az.mbm.wapper.query.LockClause.validate(context);
+        if (context.getLockMode() != null && !context.isOnlyCount()) {
+            TransactionGuard.requireTransaction(session, "SELECT ... " + context.getLockMode().getSql());
+        }
 
 
         GenericMyBatisMapper mapper = session.getMapper(GenericMyBatisMapper.class);

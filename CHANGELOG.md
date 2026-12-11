@@ -5,6 +5,15 @@
 Versiya nömrəsi dəyişməyib, amma aşağıdakı dəyişikliklər mövcud kodu təsir edir.
 **⚠️** ilə işarələnənlər geriyə uyğun deyil.
 
+### Kilidləmə (yeni)
+
+- **Pessimistic:** `forUpdate()`, `forNoKeyUpdate()`, `forShare()`, `lock(LockMode)`, `noWait()`, `skipLocked()`, `lockOf(...)`.
+  JOIN olan sorğuda default olaraq yalnız əsas cədvəl kilidlənir. Transaction yoxdursa / read-only-dirsə,
+  GROUP BY / agg / HAVING / DISTINCT ilə birlikdə `IllegalStateException`. COUNT sorğusu kilid qoymur.
+- **Optimistic:** `MyBatisUpdate.optimisticLock(column, expected)` (`version = version + 1`) və
+  `optimisticLock(column, expected, newValue)`. 0 sətir → `OptimisticLockException`.
+- `spring-tx` `compileOnly` asılılıq kimi əlavə olundu (yalnız Spring istifadə olunanda yüklənir).
+
 ### INSERT / UPDATE (yeni)
 
 - **`MyBatisInsert`:** `row(model / Map)`, `rows(list)`, `value(column, value)`, `exclude`, `skipNulls` (null → `DEFAULT`),

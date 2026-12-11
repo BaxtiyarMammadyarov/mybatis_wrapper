@@ -2,6 +2,7 @@ package az.mbm.wapper.provider;
 
 import az.mbm.wapper.model.Op;
 import az.mbm.wapper.model.Agg;
+import az.mbm.wapper.query.LockClause;
 import az.mbm.wapper.query.OrderByResolver;
 import az.mbm.wapper.query.QueryContext;
 import az.mbm.wapper.query.QueryContext.*;
@@ -127,6 +128,9 @@ public class DynamicSqlProvider {
             sql.append(" LIMIT #{params.").append(query.getLimitParamKey()).append("}");
             sql.append(" OFFSET #{params.").append(query.getOffsetParamKey()).append("}");
         }
+
+        // Pessimistic kilid (COUNT konteksti kilid daşımır)
+        sql.append(LockClause.render(query));
 
         return applyTableAliases(sql.toString(), query);
     }

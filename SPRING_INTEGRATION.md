@@ -80,6 +80,12 @@ Eyni transaction daxilindəki sorğular eyni bağlantını istifadə edir.
 - Transaction olmadan hər statement dərhal commit olunur. Böyük siyahının insert-i bir neçə statement-ə
   bölündüyü üçün yarıda xəta olsa, əvvəlki hissələr qalır. Atomik olmalıdırsa `@Transactional` yazın.
 
+### Pessimistic kilid və transaction
+
+`forUpdate()` / `forShare()` olan sorğu `@Transactional` metodda olmalıdır. Kitabxana bunu yoxlayır:
+transaction yoxdursa və ya `readOnly = true`-dursa, sorğu DB-yə getmədən `IllegalStateException` atılır.
+Kilid transaction commit / rollback olanda azad olunur.
+
 ### Bir neçə DataSource / SqlSessionFactory
 
 Bir neçə `SqlSessionFactory` varsa, auto-configuration hansını seçəcəyini bilmir. Default session qurulmur və logda xəbərdarlıq görünür.
@@ -122,9 +128,11 @@ mybatis:
 
 ## Xətaların idarəsi
 
-Kitabxana frontend-dən gələn yanlış parametrlər üçün `InvalidQueryException` atır: naməlum sıralama sahəsi, yanlış istiqamət,
-UPDATE-də dəyəri boş gələn WHERE şərti, INSERT/UPDATE-də yanlış sütun adı.
-Bunu 400-ə çevirin:
+| Xəta | Səbəb | HTTP |
+|---|---|---|
+| `InvalidQueryException` | Naməlum sıralama sahəsi, yanlış istiqamət, UPDATE-də boş WHERE dəyəri, INSERT/UPDATE-də yanlış sütun adı | 400 |
+| `OptimisticLockException` | `optimisticLock(...)` ilə UPDATE heç bir sətri dəyişmədi | 409 |
+| `PessimisticLockingFailureException` (Spring; `CannotAcquireLockException` də daxil) | `noWait()`, `lock_timeout`, deadlock | 409 |
 
 ```java
 @RestControllerAdvice
@@ -132,8 +140,22 @@ public class QueryExceptionHandler {
 
     @ExceptionHandler(InvalidQueryException.class)
     public ResponseEntity<Map<String, Object>> handleInvalidQuery(InvalidQueryException e) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("status", 400, "error", "Bad Request", "message", e.getMessage()));
+        return error(HttpStatus.BAD_REQUEST, e.getMessage());
+    }
+
+    @ExceptionHandler(OptimisticLockException.class)
+    public ResponseEntity<Map<String, Object>> handleOptimisticLock(OptimisticLockException e) {
+        return error(HttpStatus.CONFLICT, e.getMessage());
+    }
+
+    @ExceptionHandler(PessimisticLockingFailureException.class)
+    public ResponseEntity<Map<String, Object>> handlePessimisticLock(PessimisticLockingFailureException e) {
+        return error(HttpStatus.CONFLICT, "Qeyd hazırda başqa əməliyyat tərəfindən istifadə olunur, bir az sonra təkrar cəhd edin");
+    }
+
+    private static ResponseEntity<Map<String, Object>> error(HttpStatus status, String message) {
+        return ResponseEntity.status(status)
+                .body(Map.of("status", status.value(), "error", status.getReasonPhrase(), "message", message));
     }
 }
 ```

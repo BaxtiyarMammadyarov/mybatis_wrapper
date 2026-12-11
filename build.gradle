@@ -26,6 +26,7 @@ dependencies {
     // Spring Boot auto-configuration (istifadəçinin layihəsində artıq var, ona görə compileOnly)
     compileOnly 'org.springframework.boot:spring-boot-autoconfigure:3.4.0'
     compileOnly 'org.mybatis:mybatis-spring:3.0.3'
+    compileOnly 'org.springframework:spring-tx:6.2.0'
 
     // Logging
     implementation 'org.slf4j:slf4j-api:2.0.9'
@@ -35,6 +36,10 @@ dependencies {
     // Testing
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'com.h2database:h2:2.2.224'
+    testImplementation 'org.mybatis:mybatis-spring:3.0.3'
+    testImplementation 'org.springframework:spring-tx:6.2.0'
+    testImplementation 'org.springframework:spring-jdbc:6.2.0'
+    testImplementation 'org.springframework:spring-context:6.2.0'
 }
 
 tasks.named('test') {

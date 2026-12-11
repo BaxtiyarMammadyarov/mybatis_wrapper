@@ -122,6 +122,21 @@ MyBatisUpdate.table(T.TABLE_NAME)
 ```
 WHERE yoxdursa və ya `set` yoxdursa → `InvalidQueryException`; DB-yə heç nə getmir.
 
+## Kilidləmə
+
+```java
+// Pessimistic - @Transactional məcburidir
+MyBatisQuery.from(T.TABLE_NAME).filter(T.ID, Op.EQUAL, id).forUpdate().execute();
+    // forNoKeyUpdate() / forShare() · noWait() · skipLocked() · lockOf("t", "o")
+    // JOIN varsa default: yalnız əsas cədvəl (FOR UPDATE OF t)
+
+// Optimistic - 0 sətir -> OptimisticLockException
+MyBatisUpdate.table(T.TABLE_NAME).set(...).where(T.ID, Op.EQUAL, id)
+    .optimisticLock(T.Col.VERSION, dto.getVersion())                     // version = version + 1
+    // .optimisticLock(T.Col.MODIFICATION_DATE, oldValue, newValue)      // öz token-iniz
+    .execute();
+```
+
 ## Konfiqurasiya (application.yaml)
 
 ```yaml

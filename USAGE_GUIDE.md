@@ -21,8 +21,9 @@ Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFl
 11. [Xətalar](#11-xətalar)
 12. [INSERT](#12-insert)
 13. [UPDATE](#13-update)
-14. [Tam nümunə: hesabat servisi](#14-tam-nümunə-hesabat-servisi)
-15. [Diqqət ediləcək məqamlar](#15-diqqət-ediləcək-məqamlar)
+14. [Kilidləmə: pessimistic və optimistic](#14-kilidləmə-pessimistic-və-optimistic)
+15. [Tam nümunə: hesabat servisi](#15-tam-nümunə-hesabat-servisi)
+16. [Diqqət ediləcək məqamlar](#16-diqqət-ediləcək-məqamlar)
 
 ---
 
@@ -408,7 +409,9 @@ INFO az.mbm.wapper.sql : [count] 30 ms, count=247
 | Xəta | Nə vaxt | Tövsiyə |
 |---|---|---|
 | `InvalidQueryException` (`IllegalArgumentException`-dan) | Naməlum sıralama sahəsi, yanlış istiqamət; UPDATE-də boş WHERE dəyəri; INSERT/UPDATE-də yanlış sütun adı | 400 Bad Request-ə çevirin |
-| `IllegalStateException` | Default `SqlSession` qurulmayıb | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)` |
+| `IllegalStateException` | Default `SqlSession` qurulmayıb; `forUpdate()` transaction-sız | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)`; `@Transactional` |
+| `OptimisticLockException` | `optimisticLock(...)` ilə UPDATE heç bir sətri dəyişmədi | 409 Conflict-ə çevirin |
+| `CannotAcquireLockException` (Spring) | `noWait()`, `lock_timeout`, deadlock | 409 Conflict və ya təkrar cəhd |
 | `BadSqlGrammarException` / `PersistenceException` | SQL-də səhv: naməlum sütun, tip uyğunsuzluğu | Logda SQL-ə baxın ([10](#10-sql-loglama)) |
 
 `InvalidQueryException`-ı 400-ə çevirmək:
@@ -573,7 +576,129 @@ MyBatisUpdate.table(Product.TABLE_NAME)
 - **Spring:** `@Transactional` metodda transaction-a qoşulur. Transaction yoxdursa hər statement dərhal commit olunur (`SqlSessionTemplate`).
 - **Spring-siz:** `execute(session)`-dan sonra `session.commit()` sizin işinizdir.
 
-## 14. Tam nümunə: hesabat servisi
+## 14. Kilidləmə: pessimistic və optimistic
+
+Eyni sətri iki istifadəçi / thread eyni anda dəyişəndə biri digərinin dəyişikliyini üstündən yazmasın deyə.
+
+| | Pessimistic | Optimistic |
+|---|---|---|
+| Fikir | Sətri oxuyanda kilidlə, başqaları gözləsin | Kilidləmə, yazanda yoxla: oxuduğumdan bəri dəyişibmi? |
+| Kitabxanada | `MyBatisQuery ... .forUpdate()` | `MyBatisUpdate ... .optimisticLock(version, expected)` |
+| Nə vaxt | Qısa, tez-tez toqquşan əməliyyatlar: anbar qalığı, balans, nömrə ardıcıllığı, növbə emalı | İstifadəçi formada uzun müddət redaktə edir; toqquşma nadirdir |
+| Transaction | **Məcburi** (`@Transactional`) | Lazım deyil |
+| Toqquşmada | Gözləyir (və ya `noWait` → xəta, `skipLocked` → keçir) | `OptimisticLockException` → 409 |
+
+### Pessimistic: SELECT ... FOR UPDATE
+
+Nümunələrdə `Product.STOCK`, `Product.Col.VERSION` və `Job` modeli şərtidir (sxeminizdə olmaya bilər).
+
+```java
+@Transactional
+public void decreaseStock(String productId, BigDecimal qty) {
+    Map<String, Object> row = MyBatisQuery.from(Product.TABLE_NAME)
+        .select(Product.ID, Product.STOCK)
+        .filter(Product.ID, Op.EQUAL, productId)
+        .forUpdate()                    // SELECT ... FOR UPDATE - transaction bitənə qədər kilidli
+        .execute().getList().get(0);
+
+    BigDecimal stock = (BigDecimal) row.get("stock");
+    if (stock.compareTo(qty) < 0) throw new IllegalStateException("Qalıq kifayət deyil");
+
+    MyBatisUpdate.table(Product.TABLE_NAME)
+        .set(Product.Col.STOCK, stock.subtract(qty))
+        .where(Product.ID, Op.EQUAL, productId)
+        .execute();
+}   // commit -> kilid azad olunur
+```
+
+Eyni məhsul üçün paralel gələn ikinci çağırış `forUpdate()`-də gözləyir, birinci commit edəndən sonra **yenilənmiş** qalığı oxuyur.
+
+| Metod | SQL |
+|---|---|
+| `forUpdate()` | `FOR UPDATE` |
+| `forNoKeyUpdate()` | `FOR NO KEY UPDATE`: açar sütunları dəyişməyən UPDATE üçün daha yüngül; bu sətrə FK ilə istinad edən insert-ləri bloklamır |
+| `forShare()` | `FOR SHARE`: oxuduğum sətir transaction bitənə qədər dəyişməsin |
+| `lock(LockMode.KEY_SHARE)` | `FOR KEY SHARE` |
+| `noWait()` | `NOWAIT`: sətir kilidlidirsə gözləmədən xəta |
+| `skipLocked()` | `SKIP LOCKED`: kilidli sətirləri buraxır |
+| `lockOf(tables...)` | `OF t, o`: yalnız bu cədvəllər; cədvəl adı və ya alias |
+
+Qaydalar (pozulduqda DB-yə getmədən `IllegalStateException`):
+
+- **Transaction məcburidir.** Spring-də `@Transactional` olmadan və ya `@Transactional(readOnly = true)` ilə `execute()` xəta verir:
+  transaction olmasa kilid SELECT bitən kimi azad olunur və heç nəyi qorumur. Spring-siz `execute(session)`-da session autocommit olmamalıdır (`factory.openSession()`).
+- **JOIN varsa default olaraq yalnız əsas cədvəl kilidlənir** (`FOR UPDATE OF t`). Join olunan cədvəlləri də kilidləmək üçün `lockOf(...)`.
+  PostgreSQL LEFT JOIN-in nullable tərəfini onsuz da kilidləyə bilmir.
+- `GROUP BY`, `agg(...)`, `HAVING`, `DISTINCT` ilə işləmir: kilid konkret sətirlərə qoyulur.
+- `withCount()`-un COUNT sorğusu kilid qoymur; yalnız data sorğusu kilidləyir.
+- Kilid `LIMIT/OFFSET`-dən sonra yazılır, yəni yalnız qaytarılan səhifə kilidlənir.
+
+**Növbə emalı (bir neçə worker eyni cədvəldən iş götürür):**
+
+```java
+@Transactional
+public List<Map<String, Object>> takeJobs() {
+    List<Map<String, Object>> jobs = MyBatisQuery.from(Job.TABLE_NAME)
+        .select(Job.ID, Job.PAYLOAD)
+        .filter(Job.STATUS, Op.EQUAL, "NEW")
+        .orderBy(Job.CREATED_DATE, "ASC")
+        .page(0, 10)
+        .forUpdate().skipLocked()       // başqa worker-in götürdüyü işlər buraxılır
+        .execute().getList();
+    // ... status = 'PROCESSING' et
+    return jobs;
+}
+```
+
+**Gözləmə müddəti:** `noWait()` dərhal xəta verir. Məhdud gözləmə üçün DB-nin `lock_timeout` parametrindən istifadə edin
+(məs. `ALTER ROLE app_user SET lock_timeout = '5s'` və ya bağlantı parametri `options=-c lock_timeout=5000`).
+
+**Xətalar:** `NOWAIT`, `lock_timeout` → PostgreSQL `55P03`; deadlock → `40P01`. Spring onları
+`CannotAcquireLockException` / `PessimisticLockingFailureException`-a çevirir, adətən 409 qaytarılır
+([SPRING_INTEGRATION.md](SPRING_INTEGRATION.md#xətaların-idarəsi)).
+
+> Deadlock-dan qaçmaq üçün: bir transaction-da bir neçə sətri kilidləyirsinizsə, həmişə eyni ardıcıllıqla kilidləyin
+> (məs. `orderBy(Product.ID, "ASC")` ilə bir sorğuda) və transaction-ı qısa saxlayın.
+
+### Optimistic: version yoxlaması
+
+Cədvəldə ədədi `version` sütunu (`version INT NOT NULL DEFAULT 0`):
+
+```java
+// 1. Oxu: frontend-ə version-u da göndərin
+// 2. Yadda saxla: frontend köhnə version-u geri göndərir
+int updated = MyBatisUpdate.table(Product.TABLE_NAME)
+    .set(Product.Col.PRODUCT_NAME, dto.getProductName())
+    .where(Product.ID, Op.EQUAL, dto.getId())
+    .optimisticLock(Product.Col.VERSION, dto.getVersion())
+    .execute();
+// UPDATE "product" SET "product_name" = ?, "version" = "version" + 1
+//   WHERE "id" = ? AND "version" = ?
+// 0 sətir -> OptimisticLockException (başqası artıq dəyişib və ya silib)
+```
+
+Ayrıca `version` sütunu yoxdursa, mövcud dəyişmə tarixini token kimi istifadə edin:
+
+```java
+MyBatisUpdate.table(CashFlow.TABLE_NAME)
+    .set(CashFlow.Col.MODIFICATION_BY, userId)
+    .where(CashFlow.ID, Op.EQUAL, dto.getId())
+    .optimisticLock(CashFlow.Col.MODIFICATION_DATE, dto.getModificationDate(), nowAsLong())
+    .execute();
+// SET ..., "modification_date" = :yeni WHERE "id" = ? AND "modification_date" = :köhnə
+```
+
+Qaydalar:
+
+- Heç bir sətir yenilənməsə `OptimisticLockException` (`getTable()`, `getVersionColumn()`, `getExpectedVersion()`).
+  Bu həm "başqası dəyişib", həm də "sətir silinib" deməkdir; istifadəçi məlumatı yenidən oxumalıdır.
+- Gözlənilən version `null`-dırsa, digər WHERE dəyərləri kimi `InvalidQueryException`.
+- Ən azı bir başqa `where(...)` (adətən id) məcburidir; tək version şərti ilə UPDATE qurulmur.
+- Version sütunu `set(...)` / `setAll(...)`-dan avtomatik çıxarılır, onu kitabxana idarə edir.
+- Insert-də version-un başlanğıc dəyərini (0) özünüz verin və ya DB default-u (`DEFAULT 0`) istifadə edin.
+- Tarix token-i kimi istifadə edəndə dəqiqlik vacibdir: saniyə dəqiqliyində eyni saniyədə iki dəyişiklik toqquşmanı gizlədə bilər. Ədədi version daha etibarlıdır.
+
+## 15. Tam nümunə: hesabat servisi
 
 Custom alias, hesablanmış sütunlar, dinamik sıralama və səhifələmə bir yerdə:
 
@@ -626,11 +751,12 @@ public class WarehouseFlowReportService {
 
 Eyni hesabatın siyahı və cəm sorğusu (alias-sız) üçün: `cheweek_my_batis` layihəsindəki `CashFlowReportService`.
 
-## 15. Diqqət ediləcək məqamlar
+## 16. Diqqət ediləcək məqamlar
 
 | Mövzu | Nə bilməli | Tövsiyə |
 |---|---|---|
 | Sütun adları və ifadələr | `select`, `filter`-in sütunu, `groupBy`, `selectAs` ifadəsi və s. SQL-ə olduğu kimi yazılır | Frontend məlumatından qurmayın; sıralama üçün `orderBy(List)` |
+| Paralel sorğular | Hər `from(...)` / `into(...)` / `table(...)` öz siyahı və map-ləri olan yeni obyekt yaradır; kitabxanada paylaşılan dəyişən vəziyyət yoxdur. Spring-in `SqlSessionTemplate`-i thread-safe-dir | Qurucunu (`MyBatisQuery`, `MyBatisInsert`, `MyBatisUpdate`) metod daxilində yaradın; servisin sahəsində (field) və ya `static` saxlamayın, threadlər arasında ötürməyin |
 | `globalFilter(Map)` | Açarlar sütun adı kimi SQL-ə yazılır | Frontend-dən gələn Map-i birbaşa ötürməyin |
 | `caseWhen`, `coalesce`, `concat` dəyərləri | Parametr deyil, escape olunmuş literal kimi yazılır | Təhlükəsizdir, amma SQL logda və plan keşində dəyər görünür; dəyişən dəyər üçün `filter` istifadə edin |
 | `orFilter` | Qrupun bir şərti boş dəyər səbəbindən atlanarsa, qalan şərt tək tətbiq olunur | Axtarış qruplarında hamısına eyni dəyəri verin |
