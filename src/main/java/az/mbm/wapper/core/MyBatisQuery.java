@@ -44,6 +44,15 @@ public class MyBatisQuery {
         return new MyBatisQuery(tableName, null);
     }
 
+    /**
+     * Cədvəl adı ilə yazılmış sütunu verilən alias ilə yazır: col("t2", CashFlow.ID) -> "t2.id".
+     * Eyni cədvəl iki dəfə qoşulanda (self-join) ikinci alias üçün lazımdır.
+     */
+    public static String col(String alias, String column) {
+        String bare = column.substring(column.lastIndexOf('.') + 1);
+        return alias == null ? bare : alias + "." + bare;
+    }
+
     // ============ SELECT Methods ============
 
     public MyBatisQuery select(String... columns) {
@@ -53,52 +62,75 @@ public class MyBatisQuery {
         return this;
     }
 
+    /**
+     * column AS "alias" - alias dırnaq içində yazılır ki, Postgres onu kiçik hərfə çevirməsin (averageCost qalır).
+     */
     public MyBatisQuery selectAs(String column, String alias) {
-        context.getSelectColumns().add(column + " AS " + alias);
+        context.getSelectColumns().add(column + " AS " + quoteAlias(alias));
         return this;
     }
 
+    /** ROUND(column, scale) AS "alias" */
     public MyBatisQuery selectRound(String column, Integer scale, String alias) {
-        context.getSelectColumns().add("ROUND(" + column + ", " + scale + ") AS " + alias);
+        context.getSelectColumns().add("ROUND(" + column + ", " + scale + ") AS " + quoteAlias(alias));
         return this;
     }
 
+    /** CONCAT(c1, 'sep', c2, ...) AS "alias". separator null və ya boşdursa ayırıcı qoyulmur. */
     public MyBatisQuery concat(String alias, String separator, String... columns) {
-        StringBuilder sb = new StringBuilder("CONCAT(");
+        List<String> parts = new ArrayList<>();
         for (int i = 0; i < columns.length; i++) {
-            if (i > 0) {
-                sb.append(", '").append(separator).append("'");
+            if (i > 0 && separator != null && !separator.isEmpty()) {
+                parts.add(sqlLiteral(separator));
             }
-            sb.append(", ").append(columns[i]);
+            parts.add(columns[i]);
         }
-        sb.append(") AS ").append(alias);
-        context.getSelectColumns().add(sb.toString());
+        context.getSelectColumns().add("CONCAT(" + String.join(", ", parts) + ") AS " + quoteAlias(alias));
         return this;
     }
 
+    /**
+     * COALESCE(c1, c2, ..., 'default') AS "alias". defaultValue null olarsa default əlavə olunmur.
+     * defaultValue SQL literal kimi yazılır (dırnaqlar escape olunur) ki, ədədi sütunlarla da işləsin.
+     */
     public MyBatisQuery coalesce(String alias, String defaultValue, String... columns) {
-        StringBuilder sb = new StringBuilder("COALESCE(");
-        for (int i = 0; i < columns.length; i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(columns[i]);
+        List<String> parts = new ArrayList<>(Arrays.asList(columns));
+        if (defaultValue != null) {
+            parts.add(sqlLiteral(defaultValue));
         }
-        sb.append(", '").append(defaultValue).append("') AS ").append(alias);
-        context.getSelectColumns().add(sb.toString());
+        context.getSelectColumns().add("COALESCE(" + String.join(", ", parts) + ") AS " + quoteAlias(alias));
         return this;
     }
 
+    /** (table.col1 op table2.col2) AS "alias" */
     public MyBatisQuery computedColumn(String alias, String table, MathOp op,
                                        String col1, String table2, String col2) {
         String computation = "(" + table + "." + col1 + " " + op.getOperator() + " " + table2 + "." + col2 + ")";
-        context.getSelectColumns().add(computation + " AS " + alias);
+        context.getSelectColumns().add(computation + " AS " + quoteAlias(alias));
         return this;
     }
 
-    public MyBatisQuery caseWhen(String alias, Op operator, String value, String trueValue, String falseValue, String columnAlias) {
-        String caseStmt = "CASE WHEN " + alias + " " + operator.getOperator() + " '" + value + "' THEN '" +
-                          trueValue + "' ELSE '" + falseValue + "' END AS " + columnAlias;
-        context.getSelectColumns().add(caseStmt);
+    /**
+     * CASE WHEN column op 'value' THEN 'trueValue' ELSE 'falseValue' END AS "columnAlias".
+     * Dəyərlər SQL literal kimi yazılır (dırnaqlar escape olunur). IS_NULL / IS_NOT_NULL üçün value nəzərə alınmır.
+     */
+    public MyBatisQuery caseWhen(String column, Op operator, String value, String trueValue, String falseValue,
+                                 String columnAlias) {
+        String condition = (operator == Op.IS_NULL || operator == Op.IS_NOT_NULL)
+                ? column + " " + operator.getOperator()
+                : column + " " + operator.getOperator() + " " + sqlLiteral(value);
+        context.getSelectColumns().add("CASE WHEN " + condition + " THEN " + sqlLiteral(trueValue)
+                + " ELSE " + sqlLiteral(falseValue) + " END AS " + quoteAlias(columnAlias));
         return this;
+    }
+
+    private static String quoteAlias(String alias) {
+        return alias.startsWith("\"") ? alias : "\"" + alias + "\"";
+    }
+
+    /** 'O''Brien' - tək dırnaqlar ikiləşdirilir; null -> NULL */
+    private static String sqlLiteral(String value) {
+        return value == null ? "NULL" : "'" + value.replace("'", "''") + "'";
     }
 
     public MyBatisQuery distinct() {
@@ -108,9 +140,44 @@ public class MyBatisQuery {
 
     // ============ JOIN Methods ============
 
+    /**
+     * LEFT JOIN alias-sız: sütunlar cədvəl adı ilə yazılır (məs. CashItem.ID = "cash_item.id")
+     */
+    public JoinBuilder leftJoin(String table) {
+        return leftJoin(table, (String) null);
+    }
+
+    /**
+     * LEFT JOIN alias-sız convenience: leftJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID)
+     */
+    public JoinBuilder leftJoin(String table, String leftColumn, String rightColumn) {
+        return leftJoin(table, (String) null).on(leftColumn, rightColumn);
+    }
+
     public JoinBuilder leftJoin(String table, String alias) {
         currentJoinBuilder = new JoinBuilder(this, JoinClause.JoinType.LEFT, table, alias);
         return currentJoinBuilder;
+    }
+
+    /**
+     * LEFT JOIN convenience
+     */
+    public JoinBuilder leftJoin(String table, String alias, String leftColumn, String rightColumn) {
+        return leftJoin(table, alias).on(leftColumn, rightColumn);
+    }
+
+    /**
+     * INNER JOIN alias-sız: sütunlar cədvəl adı ilə yazılır (məs. CashItem.ID = "cash_item.id")
+     */
+    public JoinBuilder innerJoin(String table) {
+        return innerJoin(table, (String) null);
+    }
+
+    /**
+     * INNER JOIN alias-sız convenience: innerJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID)
+     */
+    public JoinBuilder innerJoin(String table, String leftColumn, String rightColumn) {
+        return innerJoin(table, (String) null).on(leftColumn, rightColumn);
     }
 
     public JoinBuilder innerJoin(String table, String alias) {
@@ -118,9 +185,51 @@ public class MyBatisQuery {
         return currentJoinBuilder;
     }
 
+    /**
+     * INNER JOIN convenience
+     */
+    public JoinBuilder innerJoin(String table, String alias, String leftColumn, String rightColumn) {
+        return innerJoin(table, alias).on(leftColumn, rightColumn);
+    }
+
+    /**
+     * RIGHT JOIN alias-sız: sütunlar cədvəl adı ilə yazılır (məs. CashItem.ID = "cash_item.id")
+     */
+    public JoinBuilder rightJoin(String table) {
+        return rightJoin(table, (String) null);
+    }
+
+    /**
+     * RIGHT JOIN alias-sız convenience: rightJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID)
+     */
+    public JoinBuilder rightJoin(String table, String leftColumn, String rightColumn) {
+        return rightJoin(table, (String) null).on(leftColumn, rightColumn);
+    }
+
     public JoinBuilder rightJoin(String table, String alias) {
         currentJoinBuilder = new JoinBuilder(this, JoinClause.JoinType.RIGHT, table, alias);
         return currentJoinBuilder;
+    }
+
+    /**
+     * RIGHT JOIN convenience
+     */
+    public JoinBuilder rightJoin(String table, String alias, String leftColumn, String rightColumn) {
+        return rightJoin(table, alias).on(leftColumn, rightColumn);
+    }
+
+    /**
+     * FULL JOIN alias-sız: sütunlar cədvəl adı ilə yazılır (məs. CashItem.ID = "cash_item.id")
+     */
+    public JoinBuilder fullJoin(String table) {
+        return fullJoin(table, (String) null);
+    }
+
+    /**
+     * FULL JOIN alias-sız convenience: fullJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID)
+     */
+    public JoinBuilder fullJoin(String table, String leftColumn, String rightColumn) {
+        return fullJoin(table, (String) null).on(leftColumn, rightColumn);
     }
 
     public JoinBuilder fullJoin(String table, String alias) {
@@ -128,29 +237,133 @@ public class MyBatisQuery {
         return currentJoinBuilder;
     }
 
-    // ============ WHERE / FILTER Methods ============
-
-    public MyBatisQuery filter(String column, Op operator, Object value) {
-        if (value == null || "".equals(value)) {
-            return this; // Skip null/empty filters
-        }
-        String paramKey = context.addParameter(value);
-        context.getFilters().add(new FilterClause(column, operator, "#{params." + paramKey + "}"));
-        return this;
+    /**
+     * FULL JOIN convenience
+     */
+    public JoinBuilder fullJoin(String table, String alias, String leftColumn, String rightColumn) {
+        return fullJoin(table, alias).on(leftColumn, rightColumn);
     }
 
+    // ============ WHERE / FILTER Methods ============
+
+    /**
+     * WHERE şərti. value null, "" və ya boş kolleksiyadırsa filtr əlavə olunmur.
+     * IN / NOT_IN: Collection və ya massiv (tək dəyər də olar). BETWEEN: 2 elementli Collection / massiv,
+     * bax between(...).
+     */
+    public MyBatisQuery filter(String column, Op operator, Object value) {
+        return addFilter(null, column, operator, value);
+    }
+
+    /** Dəyərsiz şərt: filter(column, Op.IS_NULL) */
     public MyBatisQuery filter(String column, Op operator) {
         context.getFilters().add(new FilterClause(column, operator, null));
         return this;
     }
 
+    /**
+     * OR qrupu: eyni group adlı filtrlər mötərizə içində OR ilə birləşir, qrup qalan şərtlərə AND ilə qoşulur.
+     * <pre>
+     * .filter("t.status", EQUAL, "A")
+     * .orFilter("name", "t.first_name", LIKE, "%ali%")
+     * .orFilter("name", "t.last_name", LIKE, "%ali%")
+     * -> t.status = ? AND (t.first_name LIKE ? OR t.last_name LIKE ?)
+     * </pre>
+     * Boş dəyərlər filter(...) kimi atlanır.
+     */
     public MyBatisQuery orFilter(String group, String column, Op operator, Object value) {
-        if (value == null || "".equals(value)) {
+        return addFilter(requireGroup(group), column, operator, value);
+    }
+
+    /** Dəyərsiz OR şərti: orFilter("g", column, Op.IS_NULL) */
+    public MyBatisQuery orFilter(String group, String column, Op operator) {
+        context.getFilters().add(new FilterClause(requireGroup(group), column, operator, null));
+        return this;
+    }
+
+    /**
+     * column BETWEEN from AND to. Biri null / "" olarsa, yalnız digər sərhəd tətbiq olunur ({@code >=} və ya {@code <=});
+     * ikisi də boşdursa filtr əlavə olunmur.
+     */
+    public MyBatisQuery between(String column, Object from, Object to) {
+        return addBetween(null, column, from, to);
+    }
+
+    private MyBatisQuery addFilter(String group, String column, Op operator, Object value) {
+        if (isEmptyValue(value)) {
             return this;
         }
+        if (value != null && value.getClass().isArray() && !(value instanceof byte[])) {
+            value = arrayToList(value);
+            if (((List<?>) value).isEmpty()) {
+                return this;
+            }
+        }
+
+        if (operator == Op.BETWEEN) {
+            if (!(value instanceof List) || ((List<?>) value).size() != 2) {
+                throw new IllegalArgumentException(
+                        "BETWEEN üçün 2 elementli siyahı və ya massiv lazımdır: [from, to] (" + column + ")");
+            }
+            List<?> range = (List<?>) value;
+            return addBetween(group, column, range.get(0), range.get(1));
+        }
+
+        if (operator == Op.IN || operator == Op.NOT_IN) {
+            Collection<?> items = value instanceof Collection ? (Collection<?>) value : List.of(value);
+            List<String> placeholders = new ArrayList<>();
+            for (Object item : items) {
+                placeholders.add("#{params." + context.addParameter(item) + "}");
+            }
+            context.getFilters().add(new FilterClause(group, column, operator,
+                    "(" + String.join(", ", placeholders) + ")"));
+            return this;
+        }
+
         String paramKey = context.addParameter(value);
         context.getFilters().add(new FilterClause(group, column, operator, "#{params." + paramKey + "}"));
         return this;
+    }
+
+    private MyBatisQuery addBetween(String group, String column, Object from, Object to) {
+        boolean noFrom = isEmptyValue(from);
+        boolean noTo = isEmptyValue(to);
+        if (noFrom && noTo) {
+            return this;
+        }
+        if (noFrom) {
+            return addFilter(group, column, Op.LESS_THAN_OR_EQUAL, to);
+        }
+        if (noTo) {
+            return addFilter(group, column, Op.GREATER_THAN_OR_EQUAL, from);
+        }
+        String fromKey = context.addParameter(from);
+        String toKey = context.addParameter(to);
+        context.getFilters().add(new FilterClause(group, column, Op.BETWEEN,
+                "#{params." + fromKey + "} AND #{params." + toKey + "}"));
+        return this;
+    }
+
+    private static boolean isEmptyValue(Object value) {
+        return value == null
+                || "".equals(value)
+                || (value instanceof Collection && ((Collection<?>) value).isEmpty());
+    }
+
+    private static List<Object> arrayToList(Object array) {
+        int length = java.lang.reflect.Array.getLength(array);
+        List<Object> list = new ArrayList<>(length);
+        for (int i = 0; i < length; i++) {
+            list.add(java.lang.reflect.Array.get(array, i));
+        }
+        return list;
+    }
+
+    private static String requireGroup(String group) {
+        if (group == null || group.isBlank()) {
+            throw new IllegalArgumentException("orFilter üçün qrup adı lazımdır");
+        }
+        return group;
     }
 
     public MyBatisQuery globalFilter(Map<String, Object> filters) {
@@ -192,6 +405,32 @@ public class MyBatisQuery {
         return this;
     }
 
+    /**
+     * Frontend-dən gələn dinamik sıralama: [{"productName": "asc"}, {"operationDate": "desc"}].
+     * Sahə adı nəticədəki açar adıdır (camelCase); kütüphane onu SELECT siyahısından tapır
+     * (productName -> t1.product_name). SELECT-də olmayan sahə və ya yanlış istiqamət
+     * InvalidQueryException verir. null / boş list - heç nə etmir.
+     */
+    public MyBatisQuery orderBy(List<Map<String, String>> orderByDirection) {
+        if (orderByDirection != null) {
+            for (Map<String, String> entry : orderByDirection) {
+                if (entry != null && !entry.isEmpty()) {
+                    context.getRequestedOrders().add(entry);
+                }
+            }
+        }
+        return this;
+    }
+
+    /**
+     * Default sıralama: yalnız heç bir başqa sıralama (orderBy, agg sıralaması) verilmədikdə tətbiq olunur.
+     */
+    public MyBatisQuery defaultOrderBy(String column, String direction) {
+        context.getDefaultOrders().add(new OrderByColumn(column,
+                az.mbm.wapper.query.OrderByResolver.normalizeDirection(direction, column)));
+        return this;
+    }
+
     public MyBatisQuery orderBy(String orderString) {
         // Parse "col1 asc, col2 desc" style input
         String[] parts = orderString.split(",");
@@ -206,11 +445,19 @@ public class MyBatisQuery {
 
     // ============ Pagination Methods ============
 
+    /**
+     * Səhifələmə. pageNumber 0-dan başlayır (0 = birinci səhifə), Spring PageRequest.of kimi.
+     * pageSize null və ya &lt;= 0 olarsa səhifələmə tətbiq olunmur.
+     */
     public MyBatisQuery page(Integer pageNumber, Integer pageSize) {
-        context.setPageNumber(pageNumber);
+        if (pageSize == null || pageSize <= 0) {
+            return this;
+        }
+        int page = (pageNumber == null || pageNumber < 0) ? 0 : pageNumber;
+        context.setPageNumber(page);
         context.setPageSize(pageSize);
-        context.addParameter(pageSize); // limit
-        context.addParameter(pageNumber * pageSize); // offset
+        context.setLimitParamKey(context.addParameter(pageSize));
+        context.setOffsetParamKey(context.addParameter(page * pageSize));
         return this;
     }
 
@@ -231,8 +478,17 @@ public class MyBatisQuery {
 
     // ============ Execute Methods ============
 
+    /**
+     * Default SqlSession ilə icra edir (Spring Boot-da avtomatik qurulur, inject etməyə ehtiyac yoxdur).
+     */
+    public SelectTable execute() {
+        return execute(MyBatisQuerySession.get());
+    }
+
     public SelectTable execute(SqlSession session) {
-        logger.debug("Executing query with context: {}", context);
+        // Sıralama xətalarını MyBatis-ə getməmiş, aydın şəkildə ver (InvalidQueryException)
+        az.mbm.wapper.query.OrderByResolver.resolve(context);
+
 
         GenericMyBatisMapper mapper = session.getMapper(GenericMyBatisMapper.class);
 
@@ -241,18 +497,41 @@ public class MyBatisQuery {
 
         // Execute data query
         if (!context.isOnlyCount()) {
-            resultList = mapper.selectDynamic(createContext());
+            long start = System.nanoTime();
+            resultList = toCamelCaseKeys(mapper.selectDynamic(createContext()));
+            SqlLogging.logResult("select", (System.nanoTime() - start) / 1_000_000, resultList.size() + " rows");
         }
 
         // Execute count query if needed
         if (context.isWithCount() && !context.isSkipCount()) {
+            long start = System.nanoTime();
             totalCount = mapper.countDynamic(createCountContext());
+            SqlLogging.logResult("count", (System.nanoTime() - start) / 1_000_000, "count=" + totalCount);
         }
 
         SelectTable result = new SelectTable(resultList, totalCount);
-        logger.debug("Query result: {}", result);
 
         return result;
+    }
+
+    /**
+     * Nəticə açarlarını snake_case-dən camelCase-ə çevirir (fk_currency_id -> fkCurrencyId),
+     * model sahələri ilə eyni adlar olsun deyə. Alt xətt olmayan açarlar olduğu kimi qalır.
+     */
+    private static List<Map<String, Object>> toCamelCaseKeys(List<Map<String, Object>> rows) {
+        List<Map<String, Object>> converted = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            if (row == null) {
+                converted.add(null);
+                continue;
+            }
+            Map<String, Object> newRow = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : row.entrySet()) {
+                newRow.put(az.mbm.wapper.query.OrderByResolver.snakeToCamel(e.getKey()), e.getValue());
+            }
+            converted.add(newRow);
+        }
+        return converted;
     }
 
     private Map<String, Object> createContext() {
@@ -272,6 +551,14 @@ public class MyBatisQuery {
         countContext.getJoins().addAll(context.getJoins());
         countContext.getFilters().addAll(context.getFilters());
         countContext.getGroupByColumns().addAll(context.getGroupByColumns());
+        countContext.getHavingFilters().addAll(context.getHavingFilters());
+        countContext.setDistinct(context.isDistinct());
+        // Subquery-də "SELECT *" + GROUP BY Postgres-də xəta verir: əsl select sütunlarını istifadə et
+        if (!context.getSelectColumns().isEmpty()) {
+            countContext.getSelectColumns().addAll(context.getSelectColumns());
+        } else if (!context.getGroupByColumns().isEmpty()) {
+            countContext.getSelectColumns().addAll(context.getGroupByColumns());
+        }
         countContext.setParameters(context.getParameters());
 
         ctx.put("query", countContext);
@@ -301,7 +588,7 @@ public class MyBatisQuery {
         }
 
         public JoinBuilder on(String leftColumn, Op operator, Object value) {
-            joinClause.addOnCondition(new QueryContext.OnCondition(leftColumn, operator, value));
+            joinClause.addOnCondition(valueCondition(leftColumn, operator, value));
             return this;
         }
 
@@ -311,8 +598,19 @@ public class MyBatisQuery {
         }
 
         public JoinBuilder andOn(String leftColumn, Op operator, Object value) {
-            joinClause.addOnCondition(new QueryContext.OnCondition(leftColumn, operator, value));
+            joinClause.addOnCondition(valueCondition(leftColumn, operator, value));
             return this;
+        }
+
+        /**
+         * ON şərtində dəyər SQL-ə birbaşa yazılmır, parametr kimi ötürülür: t1.status = #{params.p3}
+         */
+        private QueryContext.OnCondition valueCondition(String column, Op operator, Object value) {
+            if (operator == Op.IS_NULL || operator == Op.IS_NOT_NULL) {
+                return new QueryContext.OnCondition(column, operator, null);
+            }
+            String paramKey = parent.context.addParameter(value);
+            return new QueryContext.OnCondition(column, operator, "#{params." + paramKey + "}");
         }
 
         public JoinBuilder andOnIsNotNull(String column) {

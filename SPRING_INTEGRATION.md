@@ -1,345 +1,161 @@
-# MyBatis Fluent Query Builder - Spring Boot İntegrasiyonu
+# Spring Boot İnteqrasiyası
 
-Bu bələdçi `az.mbm:mybatis-fluent-builder` kitabxanasını Spring Boot proyektində necə istifadə etmək barədədir.
+## Qısa qurulma
 
----
+`build.gradle`:
 
-## 🚀 Sürətli Setup (5 dəqiqə)
+```groovy
+repositories { mavenLocal(); mavenCentral() }
 
-### 1. Dependency Əlavə Et (build.gradle)
-
-```gradle
 dependencies {
-    // MyBatis Wrapper Library
-    implementation 'az.mbm:mybatis-fluent-builder:1.0.0'
-    
-    // MyBatis Spring Boot Starter
+    implementation 'az.mbm:mybatis-fluent-builder:1.0.0'   // log implementasiyası gətirmir, Logback istifadə olunur
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.3'
-    
-    // Database Driver
     runtimeOnly 'org.postgresql:postgresql:42.6.0'
-    
-    // Spring Boot Web
-    implementation 'org.springframework.boot:spring-boot-starter-web'
 }
 ```
 
-### 2. application.yml Konfigürə Et
+`application.yaml`:
 
 ```yaml
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/your_database
-    username: your_username
-    password: your_password
+    url: jdbc:postgresql://localhost:5432/mydb
+    username: user
+    password: pass
 
+mybatis-fluent:
+  show-sql: false
+```
+
+Servis:
+
+```java
+@Service
+public class CashFlowReportService {
+    public Map<String, Object> list(CashFlowRequestDto dto) {
+        SelectTable r = MyBatisQuery.from(CashFlow.TABLE_NAME)
+            .select(CashFlow.ID, CashFlow.TOTAL_PRICE)
+            .filter(CashFlow.STATUS, Op.EQUAL, "A")
+            .page(dto.getPageNumber(), dto.getPageSize())
+            .withCount()
+            .execute();                 // SqlSession inject etmək lazım deyil
+        return Map.of("flowList", r.getList(), "rowCount", r.getTotalCount());
+    }
+}
+```
+
+Bu qədər. `@MapperScan`, `SqlSession` inject etmək və ya əlavə `@Configuration` lazım deyil.
+
+## Auto-configuration nə edir
+
+`MyBatisFluentAutoConfiguration` (`META-INF/spring/...AutoConfiguration.imports` ilə qeydiyyatdadır) tətbiq başlayanda:
+
+1. Konteynerdən **tək** `SqlSessionTemplate`-i götürür. Yoxdursa, tək `SqlSessionFactory`-dən yaradır.
+2. `GenericMyBatisMapper`-i MyBatis konfiqurasiyasına əlavə edir, əgər artıq yoxdursa. Ona görə `@MapperScan("az.mbm.wapper.mapper")` lazım deyil, olsa da zərəri yoxdur.
+3. Həmin template-i default session edir. `MyBatisQuery.execute()` onu istifadə edir.
+4. `mybatis-fluent.show-sql` parametrini oxuyur.
+
+Başlanğıcda logda bu sətir görünür:
+
+```
+MyBatis Fluent: default SqlSession quruldu (show-sql=false)
+```
+
+Şərtlər:
+
+- `org.mybatis:mybatis-spring` classpath-da olmalıdır. `mybatis-spring-boot-starter` bunu gətirir.
+- `mybatis-spring-boot-starter`-in öz auto-configuration-undan **sonra** işləyir, ona görə onun yaratdığı template-i görür.
+- Öz `SqlSessionFactory` bean-iniz varsa (`SqlSessionFactoryBean` ilə), o da tapılır.
+
+### Transaction-lar
+
+Default session Spring-in `SqlSessionTemplate`-idir: thread-safe-dir və `@Transactional`-a qoşulur.
+Eyni transaction daxilindəki sorğular eyni bağlantını istifadə edir.
+
+### Bir neçə DataSource / SqlSessionFactory
+
+Bir neçə `SqlSessionFactory` varsa, auto-configuration hansını seçəcəyini bilmir. Default session qurulmur və logda xəbərdarlıq görünür.
+Bu halda session-u açıq ötürün:
+
+```java
+@Autowired @Qualifier("reportSqlSessionTemplate")
+SqlSessionTemplate reportSession;
+
+MyBatisQuery.from(...)...execute(reportSession);
+```
+
+## Konfiqurasiya parametrləri
+
+| Parametr | Default | Təsvir |
+|---|---|---|
+| `mybatis-fluent.show-sql` | `false` | `true`: SQL (parametrlər yerinə qoyulmuş), icra müddəti və sətir sayı INFO ilə yazılır |
+
+IntelliJ bu parametri `application.yaml`-da avtomatik tamamlayır (`META-INF/spring-configuration-metadata.json`).
+
+SQL-i yalnız debug-da görmək üçün:
+
+```yaml
+logging:
+  level:
+    az.mbm.wapper.sql: DEBUG
+```
+
+Faydalı MyBatis parametrləri:
+
+```yaml
 mybatis:
   configuration:
-    map-underscore-to-camel-case: true
-    jdbc-type-for-null: NULL
+    call-setters-on-nulls: true   # NULL dəyərli sütunlar da nəticə Map-inə düşsün
 ```
 
-### 3. Spring Configuration Yazı
+> **Diqqət:** öz `SqlSessionFactory` bean-iniz varsa (`SqlSessionFactoryBean`), `mybatis.configuration.*`
+> parametrləri ona avtomatik tətbiq olunmur. Ya bean-i silin və starter-in özününkünü istifadə edin,
+> ya da `factoryBean.setConfiguration(...)` ilə əl ilə verin.
+
+## Xətaların idarəsi
+
+Kitabxana frontend-dən gələn yanlış parametrlər üçün `InvalidQueryException` atır: naməlum sıralama sahəsi, yanlış istiqamət.
+Bunu 400-ə çevirin:
 
 ```java
-package your.package.config;
+@RestControllerAdvice
+public class QueryExceptionHandler {
 
-import org.apache.ibatis.session.SqlSessionFactory;
-import org.mybatis.spring.SqlSessionFactoryBean;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
-import javax.sql.DataSource;
-
-@Configuration
-public class MyBatisConfig {
-    
-    @Autowired
-    private DataSource dataSource;
-    
-    @Bean
-    public SqlSessionFactory sqlSessionFactory() throws Exception {
-        SqlSessionFactoryBean factory = new SqlSessionFactoryBean();
-        factory.setDataSource(dataSource);
-        return factory.getObject();
+    @ExceptionHandler(InvalidQueryException.class)
+    public ResponseEntity<Map<String, Object>> handleInvalidQuery(InvalidQueryException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Map.of("status", 400, "error", "Bad Request", "message", e.getMessage()));
     }
 }
 ```
 
-### 4. Main Application Class
+Cavab nümunəsi:
+
+```json
+{"status": 400, "error": "Bad Request",
+ "message": "Naməlum sıralama sahəsi: 'foo'. Mümkün sahələr: [id, operationDate, productName, ...]"}
+```
+
+## Spring-siz istifadə
 
 ```java
-package your.package;
+SqlSessionFactory factory = MyBatisConfiguration.buildSqlSessionFactory(dataSource); // mapper qeydiyyatdadır
 
-import org.springframework.boot.SpringApplication;
-import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.mybatis.spring.annotation.MapperScan;
-
-@SpringBootApplication
-@MapperScan("your.package.mapper")
-public class YourApplication {
-    public static void main(String[] args) {
-        SpringApplication.run(YourApplication.class, args);
-    }
+try (SqlSession session = factory.openSession()) {
+    SelectTable r = MyBatisQuery.from("users").select("users.id").execute(session);
 }
 ```
 
-### 5. Service Yazı
+`SqlSession` thread-safe deyil. Ona görə Spring-siz mühitdə `MyBatisQuerySession.setDefault(...)` ilə tək bir
+session-u bütün tətbiqə default etməyin; hər iş vahidi üçün `execute(session)` istifadə edin.
 
-```java
-package your.package.service;
+`show-sql` Spring-siz: `SqlLogging.setShowSql(true)`.
 
-import az.mbm.wapper.core.MyBatisQuery;
-import az.mbm.wapper.core.SelectTable;
-import az.mbm.wapper.model.Op;
-import org.apache.ibatis.session.SqlSession;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Service;
+## Problemlər
 
-import java.util.List;
-import java.util.Map;
-
-@Service
-public class UserService {
-    
-    @Autowired
-    private SqlSession sqlSession;
-    
-    public List<Map<String, Object>> getAllUsers() {
-        SelectTable result = MyBatisQuery.from("users", "u")
-            .select("u.id", "u.name", "u.email")
-            .orderBy("u.name", "ASC")
-            .execute(sqlSession);
-        
-        return result.getRows();
-    }
-    
-    public Map<String, Object> getUserById(Long id) {
-        SelectTable result = MyBatisQuery.from("users", "u")
-            .select("u.id", "u.name", "u.email")
-            .filter("u.id", Op.EQUAL, id)
-            .execute(sqlSession);
-        
-        return result.getRows().isEmpty() ? null : result.getRows().get(0);
-    }
-}
-```
-
-### 6. Controller Yazı
-
-```java
-package your.package.controller;
-
-import your.package.service.UserService;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
-import java.util.Map;
-
-@RestController
-@RequestMapping("/api/users")
-public class UserController {
-    
-    @Autowired
-    private UserService userService;
-    
-    @GetMapping
-    public ResponseEntity<List<Map<String, Object>>> getAllUsers() {
-        return ResponseEntity.ok(userService.getAllUsers());
-    }
-    
-    @GetMapping("/{id}")
-    public ResponseEntity<Map<String, Object>> getUserById(@PathVariable Long id) {
-        Map<String, Object> user = userService.getUserById(id);
-        return user == null ? ResponseEntity.notFound().build() 
-                           : ResponseEntity.ok(user);
-    }
-}
-```
-
----
-
-## 🏗️ Project Struktur
-
-```
-your-project/
-├── src/main/java/your/package/
-│   ├── YourApplication.java
-│   ├── config/
-│   │   └── MyBatisConfig.java
-│   ├── controller/
-│   │   └── UserController.java
-│   ├── service/
-│   │   └── UserService.java
-│   └── model/
-│       └── User.java (optional - POJO)
-└── src/main/resources/
-    └── application.yml
-```
-
----
-
-## 💡 MyBatisQuery API
-
-### Əsas Methods
-
-```java
-// FROM - Cədvəldən başla
-MyBatisQuery.from("table_name", "t")
-
-// SELECT - Sütunları seç
-.select("t.id", "t.name", "t.email")
-
-// FILTER - WHERE şərti
-.filter("t.id", Op.EQUAL, 5)
-.filter("t.name", Op.LIKE, "%John%")
-
-// JOIN - Birləş
-.leftJoin("other_table", "o", "t.id", "o.table_id")
-.innerJoin("third_table", "th", "o.id", "th.other_id")
-
-// GROUP BY - Qrupla
-.groupBy("t.id", "t.name")
-.agg("o.id", Agg.COUNT, "other_count")
-
-// HAVING - Qrup şərti
-.havingFilter("o.id", Agg.COUNT, Op.GREATER_THAN, 5)
-
-// ORDER BY - Sırala
-.orderBy("t.name", "ASC")
-
-// PAGINATION - Səhifələr
-.page(1, 20)
-.withCount()
-
-// EXECUTE - Çalıştır
-.execute(sqlSession)
-```
-
-### Operation Types
-
-```java
-Op.EQUAL              // =
-Op.NOT_EQUAL          // !=
-Op.LIKE               // LIKE
-Op.NOT_LIKE           // NOT LIKE
-Op.IN                 // IN
-Op.NOT_IN             // NOT IN
-Op.GREATER_THAN       // >
-Op.LESS_THAN          // <
-Op.GREATER_EQUAL      // >=
-Op.LESS_EQUAL         // <=
-Op.BETWEEN            // BETWEEN
-Op.IS_NULL            // IS NULL
-Op.IS_NOT_NULL        // IS NOT NULL
-```
-
-### Aggregation Functions
-
-```java
-Agg.SUM               // SUM()
-Agg.AVG               // AVG()
-Agg.COUNT             // COUNT()
-Agg.MAX               // MAX()
-Agg.MIN               // MIN()
-```
-
----
-
-## 📋 Tam Nümünə - Complex Query
-
-```java
-// Şirkətlərin sayı ilə əməkdaşları tapı
-SelectTable result = MyBatisQuery
-    .from("employees", "e")
-    .select(
-        "c.id",
-        "c.name as company_name",
-        "e.name as employee_name",
-        "e.position"
-    )
-    .leftJoin("companies", "c", "e.company_id", "c.id")
-    .filter("e.salary", Op.GREATER_THAN, 50000)
-    .filter("c.status", Op.EQUAL, "ACTIVE")
-    .orderBy("c.name", "ASC")
-    .orderBy("e.name", "ASC")
-    .page(1, 25)
-    .withCount()
-    .execute(sqlSession);
-
-List<Map<String, Object>> employees = result.getRows();
-Long totalCount = result.getTotalCount();
-```
-
----
-
-## 🔄 Model Generation (Optional)
-
-Əgər database-dən POJO model-ləri auto-generate etmək istəsəniz:
-
-### gradle.properties
-```properties
-db.url=jdbc:postgresql://localhost:5432/your_database
-db.username=your_user
-db.password=your_pass
-model.package=your.package.model
-model.schemas=public
-```
-
-### build.gradle
-```gradle
-task generateModels(type: JavaExec) {
-    classpath = configurations.runtimeClasspath
-    mainClass = 'az.mbm.wapper.generator.GeneratorMain'
-    
-    args = [
-        'url=' + project.property('db.url'),
-        'username=' + project.property('db.username'),
-        'password=' + project.property('db.password'),
-        'package=' + project.property('model.package'),
-        'path=' + projectDir.absolutePath + '/src/main/java',
-        'schemas=' + project.property('model.schemas')
-    ]
-}
-```
-
-### Generate
-```bash
-gradle generateModels
-```
-
----
-
-## ⚠️ Diqqət!
-
-1. **SqlSession** - Spring context-dən @Autowired olmalı
-2. **@MapperScan** - Application class-ında tələb olunur
-3. **map-underscore-to-camel-case** - application.yml-də true olmalı
-4. **Read-only** - CREATE/UPDATE/DELETE yoxdur, sadəcə SELECT
-
----
-
-## 🐛 Problemlər & Həllər
-
-| Problem | Həlli |
-|---------|-------|
-| "Cannot get SqlSession" | @Autowired ilə inject edin |
-| "Mapper not found" | @MapperScan əlavə edin |
-| "Column name mismatch" | map-underscore-to-camel-case: true |
-| "No datasource" | application.yml-də datasource yazın |
-
----
-
-## 📚 Daha Çox Məlumat
-
-Bax proyekt repository-də:
-- `README.md` - Overview
-- `USAGE.md` - Detaylı bələdçi
-- `CONFIGURATION.md` - Konfigürasyon
-
----
-
-**Sualınız varsa, issue açın!** 🚀
+| Simptom | Səbəb / həll |
+|---|---|
+| `IllegalStateException: Default SqlSession tapılmadı` | `mybatis-spring-boot-starter` yoxdur, ya da bir neçə `SqlSessionFactory` var; `execute(session)` istifadə edin |
+| Tətbiq başlamır, `LoggerFactory is not a Logback LoggerContext` | Classpath-da köhnə kitabxana jar-ı var (əvvəlki versiya `slf4j-simple` gətirirdi); `publishToMavenLocal` və Gradle refresh |
+| `Mapped Statements collection does not contain ... GenericMyBatisMapper` | Auto-configuration işləməyib (köhnə jar?); `./gradlew publishToMavenLocal` və Gradle refresh |
+| Dəyişiklik görünmür | `mavenLocal` jar-ı keşlənib: `./gradlew build --refresh-dependencies`, IntelliJ-də Gradle reload |

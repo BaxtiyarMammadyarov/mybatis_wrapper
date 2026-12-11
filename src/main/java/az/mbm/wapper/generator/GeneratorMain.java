@@ -6,14 +6,19 @@ package az.mbm.wapper.generator;
 public class GeneratorMain {
     
     public static void main(String[] args) throws Exception {
-        // Parametrləri oxu
-        String jdbcUrl = getArg(args, "url", "jdbc:postgresql://localhost:5432/cheweekerp");
-        String username = getArg(args, "username", "chwktwouser");
-        String password = getArg(args, "password", "postgres");
-        String targetPackage = getArg(args, "package", "az.cheweek.cheweek_my_batis.model");
+        // Məcburi parametrlər (layihəyə aid default yoxdur)
+        String jdbcUrl = requireArg(args, "url");
+        String username = requireArg(args, "username");
+        String password = getArg(args, "password", "");
+        String targetPackage = requireArg(args, "package");
+        // İstəyə görə
         String targetPath = getArg(args, "path", "src/main/java");
-        String schemasStr = getArg(args, "schemas", "public,backlog");
+        String schemasStr = getArg(args, "schemas", "public");
         String[] schemas = schemasStr.split(",");
+        // DB tipi -> Java tipi, məs: typeMapping=numeric:Long,int8:Long
+        String typeMapping = getArg(args, "typeMapping", "");
+        // Sütun -> Java tipi, məs: columnTypeMapping=cash_flow.total_price:BigDecimal
+        String columnTypeMapping = getArg(args, "columnTypeMapping", "");
         
         try {
             new ModelGenerator()
@@ -22,6 +27,8 @@ public class GeneratorMain {
                 .targetPackage(targetPackage)
                 .targetPath(targetPath)
                 .schemas(schemas)
+                .typeMappings(ModelGenerator.parseMappings(typeMapping))
+                .columnTypeMappings(ModelGenerator.parseMappings(columnTypeMapping))
                 .generate();
                 
             System.exit(0);
@@ -32,6 +39,17 @@ public class GeneratorMain {
         }
     }
     
+    private static String requireArg(String[] args, String key) {
+        String value = getArg(args, key, null);
+        if (value == null || value.isBlank()) {
+            System.err.println("❌ '" + key + "' parametri verilməyib. İstifadə:");
+            System.err.println("   url=jdbc:postgresql://host:5432/db username=user password=pass package=com.example.model"
+                    + " [path=src/main/java] [schemas=public] [typeMapping=numeric:Long] [columnTypeMapping=t.c:BigDecimal]");
+            System.exit(2);
+        }
+        return value;
+    }
+
     private static String getArg(String[] args, String key, String defaultValue) {
         for (String arg : args) {
             if (arg.startsWith(key + "=")) {

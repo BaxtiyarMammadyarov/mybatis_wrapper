@@ -1,0 +1,494 @@
+# İstifadə Kılavuzu
+
+Bu sənəd `MyBatisQuery` API-sini tam izah edir. Qurulma üçün [README.md](README.md), Spring təfərrüatları üçün
+[SPRING_INTEGRATION.md](SPRING_INTEGRATION.md), model generasiyası üçün [MODEL_GENERATOR.md](MODEL_GENERATOR.md).
+
+Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFlow`, `Product`, `Warehouse`)
+[model generator](MODEL_GENERATOR.md) ilə yaradılıb.
+
+## Mündəricat
+
+1. [Əsas anlayışlar](#1-əsas-anlayışlar)
+2. [Sütun sabitləri: alias-sız və alias ilə](#2-sütun-sabitləri-alias-sız-və-alias-ilə)
+3. [SELECT](#3-select)
+4. [JOIN](#4-join)
+5. [Filtrlər (WHERE)](#5-filtrlər-where)
+6. [GROUP BY, aqreqatlar, HAVING](#6-group-by-aqreqatlar-having)
+7. [Sıralama (ORDER BY)](#7-sıralama-order-by)
+8. [Səhifələmə və say](#8-səhifələmə-və-say)
+9. [İcra və nəticə](#9-icra-və-nəticə)
+10. [SQL loglama](#10-sql-loglama)
+11. [Xətalar](#11-xətalar)
+12. [Tam nümunə: hesabat servisi](#12-tam-nümunə-hesabat-servisi)
+13. [Diqqət ediləcək məqamlar](#13-diqqət-ediləcək-məqamlar)
+
+---
+
+## 1. Əsas anlayışlar
+
+Hər sorğu `MyBatisQuery.from(...)` ilə başlayır və `execute()` ilə bitir:
+
+```java
+SelectTable result = MyBatisQuery.from(CashFlow.TABLE_NAME)   // FROM cash_flow
+    .select(CashFlow.ID, CashFlow.TOTAL_PRICE)                 // SELECT cash_flow.id, cash_flow.total_price
+    .filter(CashFlow.STATUS, Op.EQUAL, "A")                    // WHERE cash_flow.status = 'A'
+    .execute();
+
+List<Map<String, Object>> rows = result.getList();   // [{id=..., totalPrice=...}, ...]
+```
+
+Bilməli olduğunuz qaydalar:
+
+- **Metodların sırası SQL-in sırasına təsir etmir.** `filter` `select`-dən əvvəl də yazıla bilər; SQL düzgün qurulur.
+- **Dəyərlər həmişə parametrdir** (`#{params.p0}`), SQL-ə mətn kimi yapışdırılmır.
+- **Sütun adları və ifadələr isə SQL-ə olduğu kimi yazılır.** Onları frontend-dən gələn məlumatla qurmayın.
+  Frontend-dən gələn sıralama üçün [orderBy(List)](#dinamik-sıralama-frontend-dən) var.
+- **Nəticə açarları camelCase-dir:** `fk_currency_id` → `fkCurrencyId`.
+
+## 2. Sütun sabitləri: alias-sız və alias ilə
+
+Generator hər model üçün iki dəst sabit yaradır:
+
+```java
+public class CashFlow {
+    public static final String TABLE_NAME = "cash_flow";
+    public static final String ID = "cash_flow.id";             // cədvəl adı ilə
+    ...
+    public static final class Col {
+        public static final String ID = "id";                   // yalnız sütun adı
+        ...
+    }
+}
+```
+
+### Alias-sız (tövsiyə olunan, sadə hallar üçün)
+
+Sabitlər cədvəl adını daşıyır, ona görə alias yazmağa ehtiyac yoxdur. JOIN olanda da sütunlar qarışmır:
+
+```java
+MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .select(CashFlow.ID, CashItem.ID + " AS cash_item_id")
+    .leftJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID).done()
+    .filter(CashFlow.STATUS, Op.EQUAL, "A");
+// SELECT cash_flow.id, cash_item.id AS cash_item_id FROM cash_flow
+//   LEFT JOIN cash_item ON cash_flow.fk_cash_item_id = cash_item.id WHERE cash_flow.status = ?
+```
+
+### Alias ilə (custom alias)
+
+Qısa alias istəyirsinizsə, `Col` sabitlərini alias ilə birləşdirin:
+
+```java
+private static final String T = "t.";    // warehouse_flow
+private static final String T1 = "t1.";  // product
+
+MyBatisQuery.from(WarehouseFlow.TABLE_NAME, "t")
+    .select(T + WarehouseFlow.Col.ID, T1 + Product.Col.PRODUCT_NAME)
+    .leftJoin(Product.TABLE_NAME, "t1")
+        .on(T + WarehouseFlow.Col.FK_PRODUCT_ID, T1 + Product.Col.ID)
+        .done();
+// SELECT t.id, t1.product_name FROM warehouse_flow t LEFT JOIN product t1 ON t.fk_product_id = t1.id
+```
+
+### Qarışıq: alias verilib, amma cədvəl adlı sabit yazılıb
+
+Kitabxana `cash_flow.` önəkini avtomatik olaraq alias-a çevirir:
+
+```java
+MyBatisQuery.from(CashFlow.TABLE_NAME, "t")
+    .select(CashFlow.ID)                       // -> t.id
+    .filter(CashFlow.STATUS, Op.EQUAL, "A");   // -> t.status
+```
+
+Bu çevirmə select, filter, join ON, group by, having, order by və aqreqatların hamısında işləyir.
+
+### Eyni cədvələ iki dəfə JOIN (self-join)
+
+Qayda: **cədvəl adlı sabit (`CashFlow.ID`) həmişə cədvəlin İLK istifadəsinə aiddir.**
+Əvvəl `from`-a, sonra sıra ilə join-lərə baxılır. İkinci istifadəyə alias verin və onu `Col` ilə yazın:
+
+```java
+// FK_PARENT_ID - nümunə üçün (cədvəlin özünə istinad edən sütun)
+MyBatisQuery.from(CashFlow.TABLE_NAME)                                // 1-ci istifadə: alias yoxdur
+    .select(CashFlow.ID, "t2." + CashFlow.Col.ID + " AS parent_id")
+    .leftJoin(CashFlow.TABLE_NAME, "t2", CashFlow.FK_PARENT_ID, "t2." + CashFlow.Col.ID).done();
+// SELECT cash_flow.id, t2.id AS parent_id FROM cash_flow LEFT JOIN cash_flow t2 ON cash_flow.fk_parent_id = t2.id
+```
+
+`MyBatisQuery.col("t2", CashFlow.ID)` də `"t2.id"` qaytarır.
+
+## 3. SELECT
+
+| Metod | SQL | Qeyd |
+|---|---|---|
+| `select(String... columns)` | `col1, col2` | Heç nə seçilməsə `SELECT *` |
+| `selectAs(column, alias)` | `column AS "alias"` | Alias dırnaqla yazılır, açar dəyişmir (`averageCost`) |
+| `selectRound(column, scale, alias)` | `ROUND(column, 2) AS "alias"` | |
+| `concat(alias, separator, cols...)` | `CONCAT(a, ' ', b) AS "alias"` | `separator` `null`/boş → ayırıcısız |
+| `coalesce(alias, default, cols...)` | `COALESCE(a, b, 'default') AS "alias"` | `default` `null` → default əlavə olunmur |
+| `computedColumn(alias, t1, MathOp, c1, t2, c2)` | `(t1.c1 * t2.c2) AS "alias"` | `MathOp`: `ADD`, `SUBTRACT`, `MULTIPLY`, `DIVIDE` |
+| `caseWhen(col, Op, value, then, else, alias)` | `CASE WHEN col = 'v' THEN 't' ELSE 'e' END AS "alias"` | `IS_NULL`/`IS_NOT_NULL` ilə `value` nəzərə alınmır |
+| `distinct()` | `SELECT DISTINCT` | |
+
+Köməkçi metodların hamısı alias-ı dırnaqla yazır, ona görə camelCase alias olduğu kimi qalır (`fullName`).
+`concat`, `coalesce`, `caseWhen` dəyərləri SQL literal kimi yazır: tək dırnaqlar ikiləşdirilir (`O'Brien` → `'O''Brien'`).
+
+```java
+.concat("fullName", " ", "u.first_name", "u.last_name")              // CONCAT(u.first_name, ' ', u.last_name) AS "fullName"
+.coalesce("productName", "-", T1 + Product.Col.PRODUCT_NAME)          // COALESCE(t1.product_name, '-') AS "productName"
+.caseWhen(T + WarehouseFlow.Col.ACTION_TYPE, Op.EQUAL, "in", "Mədaxil", "Məxaric", "actionText")
+```
+
+`select` daxilində `AS` də yaza bilərsiniz:
+
+```java
+.select(CashItem.FK_CASH_ITEM_GROUP + " as fk_cash_group_id")    // nəticədə açar: fkCashGroupId
+```
+
+Hesablanmış sütun üçün ən etibarlı yol `selectAs`-dir:
+
+```java
+.selectAs("(" + T + WarehouseFlow.Col.AVERAGE_COST + " + " + T + WarehouseFlow.Col.PURCHASE_EXPENSE + ")",
+          "averageCost")
+// (t.average_cost + t.purchase_expense) AS "averageCost"
+```
+
+> **Alias və açar adı.** Postgres dırnaqsız adları kiçik hərfə çevirir: `AS totalPrice` → açar `totalprice` olur.
+> İki yol var: snake_case alias yazın (`AS total_price` → açar `totalPrice`), ya da dırnaqlı alias verən
+> `selectAs`/`agg` istifadə edin.
+
+## 4. JOIN
+
+### Formalar
+
+```java
+// Alias-sız, qısa forma
+.leftJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID).done()
+
+// Alias ilə, qısa forma
+.leftJoin(Warehouse.TABLE_NAME, "w", T + WarehouseFlow.Col.FK_WAREHOUSE_ID, "w." + Warehouse.Col.ID).done()
+
+// Bir neçə şərt
+.leftJoin(Product.TABLE_NAME, "t1")
+    .on(T + WarehouseFlow.Col.FK_PRODUCT_ID, "t1." + Product.Col.ID)   // sütun = sütun
+    .andOn("t1." + Product.Col.STATUS, Op.EQUAL, "A")                   // sütun = dəyər (parametr)
+    .andOnIsNotNull("t1." + Product.Col.PRODUCT_NAME)
+    .done()
+```
+
+- Mövcud növlər: `leftJoin`, `innerJoin`, `rightJoin`, `fullJoin`. Hər birinin 4 forması var: `(table)`, `(table, alias)`, `(table, left, right)`, `(table, alias, left, right)`.
+- **`.done()` mütləqdir.** `done()` çağırılmasa, join sorğuya əlavə olunmur.
+- `on(column, Op, value)` / `andOn(column, Op, value)` dəyəri parametr kimi ötürür.
+
+| JoinBuilder metodu | SQL |
+|---|---|
+| `on(left, right)` / `andOn(left, right)` | `left = right` |
+| `on(col, Op, value)` / `andOn(col, Op, value)` | `col = #{param}` |
+| `andOnIsNull(col)` / `andOnIsNotNull(col)` | `col IS NULL` / `col IS NOT NULL` |
+
+## 5. Filtrlər (WHERE)
+
+```java
+.filter(CashFlow.STATUS, Op.EQUAL, "A")
+.filter(CashFlow.ACTION_TYPE, Op.IN, dto.getActionType())             // List / Set
+.filter(CashFlow.OPERATION_DATE, Op.GREATER_THAN_OR_EQUAL, dto.getFromDate())
+.filter(Product.PRODUCT_NAME, Op.LIKE, "%" + text + "%")
+.filter(CashFlow.FK_REQUEST_ID, Op.IS_NULL)                           // dəyərsiz forma
+```
+
+**Boş dəyərlər atlanır:** `value` `null`, `""` və ya boş kolleksiyadırsa filtr əlavə olunmur.
+Ona görə DTO-dan gələn bütün filtrləri `if` yazmadan ardıcıl yaza bilərsiniz.
+
+| `Op` | SQL | Dəyər |
+|---|---|---|
+| `EQUAL`, `NOT_EQUAL` | `=`, `!=` | tək dəyər |
+| `GREATER_THAN`, `GREATER_THAN_OR_EQUAL` | `>`, `>=` | tək dəyər |
+| `LESS_THAN`, `LESS_THAN_OR_EQUAL` | `<`, `<=` | tək dəyər |
+| `IN`, `NOT_IN` | `IN (?, ?, ...)` | `Collection`, massiv və ya tək dəyər; hər element ayrıca parametrdir |
+| `LIKE`, `NOT_LIKE` | `LIKE ?` | `%`-i özünüz əlavə edin |
+| `IS_NULL`, `IS_NOT_NULL` | `IS NULL` | `filter(column, op)` formasından istifadə edin |
+| `BETWEEN` | `BETWEEN ? AND ?` | 2 elementli `List` və ya massiv; və ya `between(col, from, to)` |
+
+Filtrlər `AND` ilə birləşir; `OR` üçün [orFilter](#or-şərtləri-orfilter).
+
+### BETWEEN
+
+```java
+.between(CashFlow.OPERATION_DATE, dto.getFromDate(), dto.getToDate())
+// ikisi də var   -> cash_flow.operation_date BETWEEN ? AND ?
+// yalnız from    -> cash_flow.operation_date >= ?
+// yalnız to      -> cash_flow.operation_date <= ?
+// ikisi də null  -> filtr yoxdur
+
+.filter(CashFlow.OPERATION_DATE, Op.BETWEEN, List.of(from, to))   // eyni nəticə
+```
+
+`Op.BETWEEN` ilə 2-dən fərqli sayda element `IllegalArgumentException` verir.
+
+### OR şərtləri (orFilter)
+
+Eyni qrup adı ilə verilən şərtlər mötərizə içində `OR` ilə birləşir; qrup qalan şərtlərə `AND` ilə qoşulur:
+
+```java
+.filter(T + WarehouseFlow.Col.STATUS, Op.EQUAL, "A")
+.orFilter("search", T1 + Product.Col.PRODUCT_NAME, Op.LIKE, "%" + text + "%")
+.orFilter("search", T1 + Product.Col.PRODUCT_BARCODE, Op.LIKE, "%" + text + "%")
+.orFilter("noGroup", T1 + Product.Col.FK_PRODUCT_GROUP_ID, Op.IN, groupIds)
+.orFilter("noGroup", T1 + Product.Col.FK_PRODUCT_GROUP_ID, Op.IS_NULL)
+// t.status = ? AND (t1.product_name LIKE ? OR t1.product_barcode LIKE ?)
+//              AND (t1.fk_product_group_id IN (?, ?) OR t1.fk_product_group_id IS NULL)
+```
+
+- Qrup ilk şərtinin yerində durur; eyni qrupun şərtləri arada başqa filtr olsa da birlikdə qalır.
+- Boş dəyərlər `filter` kimi atlanır. Qrupda tək şərt qalırsa, mötərizə qoyulmur; heç biri qalmırsa qrup yoxa çıxır.
+  Diqqət: `"search"` qrupunda yalnız bir şərt boş olsa, qalan şərt tək başına tətbiq olunur.
+- `IN`, `BETWEEN`, `IS_NULL` (`orFilter(group, col, op)`) da işləyir.
+
+**`globalFilter(Map<String, Object>)`** hər cüt üçün `filter(key, Op.EQUAL, value)` çağırır.
+Açarlar SQL-ə birbaşa yazılır, ona görə frontend-dən gələn Map-i olduğu kimi ötürməyin.
+
+### Tarixlər `bigint` kimi saxlanılırsa
+
+Bəzi cədvəllərdə tarix `bigint` (`yyyyMMddHHmmss`) kimi saxlanılır, məsələn `operation_date = 20260911154600`.
+Belə sütunu `LocalDate` ilə müqayisə etmək olmaz (`operator does not exist: bigint >= date`); ədəd göndərin:
+
+```java
+.filter(CashFlow.OPERATION_DATE, Op.GREATER_THAN_OR_EQUAL, 20260901000000L)
+.filter(CashFlow.OPERATION_DATE, Op.LESS_THAN_OR_EQUAL, 20260911235959L)
+```
+
+### Ortaq filtrlər
+
+Siyahı və cəm sorğuları eyni filtrləri istifadə edirsə, onları bir metoda çıxarın:
+
+```java
+private void applyFilters(MyBatisQuery query, CashFlowRequestDto dto) {
+    query.filter(CashFlow.STATUS, Op.EQUAL, "A")
+         .filter(CashFlow.ACTION_TYPE, Op.IN, dto.getActionType())
+         .filter(CashFlow.OPERATION_DATE, Op.GREATER_THAN_OR_EQUAL, dto.getFromDate());
+}
+```
+
+## 6. GROUP BY, aqreqatlar, HAVING
+
+```java
+MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .select(CashFlow.FK_CURRENCY_ID)
+    .groupBy(CashFlow.FK_CURRENCY_ID)
+    .agg(Agg.SUM, CashFlow.TOTAL_PRICE, "totalPrice")                  // SUM(cash_flow.total_price) AS "totalPrice"
+    .agg(Agg.SUM, CashFlow.TOTAL_PRICE_IN, "totalPriceIn", 2, "DESC")  // ROUND(SUM(...), 2) AS "totalPriceIn", ORDER BY ... DESC
+    .havingFilter("SUM(" + CashFlow.TOTAL_PRICE + ")", Op.GREATER_THAN, 1000)
+    .execute();
+```
+
+- `Agg`: `SUM`, `AVG`, `COUNT`, `MAX`, `MIN`.
+- `agg(func, column, alias, roundScale, orderDirection)`: `roundScale` verilsə `ROUND(..., n)` tətbiq olunur. `orderDirection` verilsə, ORDER BY-a əlavə olunur. Hər ikisi `null` ola bilər.
+- Alias dırnaqla yazılır, ona görə açar olduğu kimi qalır (`totalPrice`).
+- **HAVING-də alias işləmir** (Postgres qaydası), ifadənin özünü yazın: `"SUM(cash_flow.total_price)"`.
+- SELECT-dəki aqreqat olmayan hər sütun GROUP BY-da olmalıdır. Postgres-də cədvəlin primary key-i GROUP BY-dadırsa, o cədvəlin digər sütunları avtomatik qəbul olunur.
+
+Bütün sətirlər üzrə ümumi cəm (GROUP BY-sız):
+
+```java
+MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .agg(Agg.SUM, CashFlow.TOTAL_PRICE, "totalPrice")
+    .agg(Agg.SUM, CashFlow.TOTAL_PRICE_IN, "totalPriceIn")
+    .execute();   // 1 sətir: {totalPrice=..., totalPriceIn=...}
+```
+
+## 7. Sıralama (ORDER BY)
+
+### Sabit sıralama
+
+```java
+.orderBy(CashFlow.OPERATION_DATE, "DESC")
+.orderBy("cash_flow.operation_date desc, cash_flow.id asc")   // mətn forması
+```
+
+### Dinamik sıralama (frontend-dən)
+
+Frontend sıralamanı nəticə açarı ilə göndərir: `[{"productName":"asc"}, {"operationDate":"desc"}]`.
+Bunu birbaşa ötürün:
+
+```java
+.orderBy(dto.getOrderByDirection())                                  // List<Map<String, String>>
+.defaultOrderBy(T + WarehouseFlow.Col.OPERATION_DATE, "DESC")        // heç bir sıralama gəlməsə
+.defaultOrderBy(T + WarehouseFlow.Col.ID, "DESC")
+```
+
+Kitabxana sahə adını **SELECT siyahısında** axtarır:
+
+| Gələn sahə | SELECT-də | ORDER BY |
+|---|---|---|
+| `productName` | `t1.product_name` | `t1.product_name ASC` (alias-ı özü tapır) |
+| `averageCost` | `selectAs(..., "averageCost")` | `"averageCost"` |
+| `totalPrice` | `agg(..., "totalPrice")` | `"totalPrice"` |
+| `fkCashGroupId` | `... as fk_cash_group_id` | `fk_cash_group_id` |
+| `operation_date` | `t.operation_date` | snake_case yazılış da qəbul olunur |
+
+Qaydalar:
+
+- **Yalnız SELECT-də olan sahə ilə sıralamaq olar.** Bu, SQL injection-un qarşısını alır.
+  Naməlum sahə üçün `InvalidQueryException` atılır, mesajda mümkün sahələrin siyahısı olur.
+- **İstiqamət** `asc`/`desc` olmalıdır (böyük-kiçik hərf fərq etmir); `null` → `ASC`. Başqa dəyər `InvalidQueryException` verir.
+- **`defaultOrderBy` yalnız** heç bir başqa sıralama olmadıqda tətbiq olunur. Başqa sıralama dedikdə `orderBy(column, dir)`, `orderBy(List)` və ya `agg(..., orderDirection)` nəzərdə tutulur.
+- `null` və ya boş siyahı heç nə etmir.
+- SELECT boşdursa (`SELECT *`), sahə əsas cədvəlin sütunu kimi qəbul olunur: `operationDate` → `t.operation_date`.
+
+## 8. Səhifələmə və say
+
+```java
+.page(dto.getPageNumber(), dto.getPageSize())   // LIMIT ? OFFSET ?
+.withCount()                                    // ayrıca COUNT sorğusu -> getTotalCount()
+```
+
+- **`pageNumber` 0-dan başlayır** (Spring-in `PageRequest.of` kimi): `OFFSET = pageNumber × pageSize`.
+  Birinci səhifəni `1` kimi göndərsəniz, ilk `pageSize` qədər sətir atlanar.
+- `pageNumber` `null` və ya mənfidirsə 0 qəbul olunur. `pageSize` `null` və ya `<= 0`-dırsa səhifələmə tətbiq olunmur.
+- `page()` istənilən yerdə çağırıla bilər, sonradan əlavə olunan filtrlər onu pozmur.
+
+| Metod | Nə edir |
+|---|---|
+| `withCount()` | Data + `COUNT` sorğusu. `getTotalCount()` = səhifələmədən əvvəlki ümumi say |
+| `skipCount()` | `withCount()`-u ləğv edir |
+| `onlyCount()` | Yalnız say; `getList()` boş olur (`withCount()` ilə birlikdə istifadə edin) |
+
+COUNT sorğusu JOIN, GROUP BY və ya DISTINCT olanda alt sorğu (`SELECT COUNT(*) FROM (...) _count`) kimi qurulur.
+Bu alt sorğuda LIMIT/OFFSET və ORDER BY yoxdur.
+
+## 9. İcra və nəticə
+
+```java
+SelectTable result = query.execute();            // default SqlSession (Spring-də avtomatik)
+SelectTable result = query.execute(sqlSession);  // öz session-unuzla
+```
+
+`SelectTable`:
+
+| Metod | Qaytarır |
+|---|---|
+| `getList()` | `List<Map<String, Object>>`, açarlar camelCase-dir |
+| `getTotalCount()` | `withCount()` olubsa ümumi say, yoxsa `0` |
+
+Nəticə haqqında:
+
+- **Açarlar:** sütun adı (`fk_currency_id`) → `fkCurrencyId`. Alt xətt olmayan açarlar olduğu kimi qalır.
+- **Eyni adlı iki sütun** (`t.id` və `t1.id`) eyni açara düşür. Birinə alias verin: `"t1." + Product.Col.ID + " AS product_id"`.
+- **NULL dəyərli sütunlar** MyBatis-in standart davranışına görə Map-ə düşmür. Həmişə görünməsini istəyirsinizsə:
+  `mybatis.configuration.call-setters-on-nulls: true`.
+- **Tiplər:** `numeric` → `BigDecimal`, `bigint` → `Long`, `double precision` → `Double` və s. JDBC sürücüsü necə qaytarırsa, elə qalır.
+
+## 10. SQL loglama
+
+```yaml
+# application.yaml - iki yoldan biri
+logging:
+  level:
+    az.mbm.wapper.sql: DEBUG       # yalnız debug-da
+
+mybatis-fluent:
+  show-sql: true                   # log səviyyəsini dəyişmədən, INFO ilə
+```
+
+Log nümunəsi (parametrlər yerinə qoyulub, DB alətinə kopyalanıb işlədilə bilər):
+
+```
+INFO az.mbm.wapper.sql : [select] SELECT t.id, ... FROM warehouse_flow t LEFT JOIN product t1 ON ... AND t1.status = 'A' WHERE t.status = 'A' ORDER BY t.operation_date DESC LIMIT 20 OFFSET 0
+INFO az.mbm.wapper.sql : [select] 115 ms, 20 rows
+INFO az.mbm.wapper.sql : [count] SELECT COUNT(*) FROM (...) AS _count
+INFO az.mbm.wapper.sql : [count] 30 ms, count=247
+```
+
+> Logda dəyərlər açıq görünür. Production-da həssas məlumat varsa söndürün.
+
+## 11. Xətalar
+
+| Xəta | Nə vaxt | Tövsiyə |
+|---|---|---|
+| `InvalidQueryException` (`IllegalArgumentException`-dan) | Naməlum sıralama sahəsi, yanlış istiqamət | 400 Bad Request-ə çevirin |
+| `IllegalStateException` | Default `SqlSession` qurulmayıb | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)` |
+| `BadSqlGrammarException` / `PersistenceException` | SQL-də səhv: naməlum sütun, tip uyğunsuzluğu | Logda SQL-ə baxın ([10](#10-sql-loglama)) |
+
+`InvalidQueryException`-ı 400-ə çevirmək:
+
+```java
+@RestControllerAdvice
+public class QueryExceptionHandler {
+    @ExceptionHandler(InvalidQueryException.class)
+    public ResponseEntity<Map<String, Object>> handle(InvalidQueryException e) {
+        return ResponseEntity.badRequest().body(Map.of("status", 400, "message", e.getMessage()));
+    }
+}
+```
+
+Tez-tez rast gəlinən SQL xətaları:
+
+| Xəta | Səbəb |
+|---|---|
+| `column t.fkcashitemid does not exist` | Sütun adı camelCase yazılıb; sabitlərdən istifadə edin (`CashFlow.Col.FK_CASH_ITEM_ID`) |
+| `operator does not exist: bigint >= date` | `bigint` tarix sütunu `LocalDate` ilə müqayisə olunur, bax [5](#tarixlər-bigint-kimi-saxlanılırsa) |
+| `column "x" must appear in the GROUP BY clause` | SELECT-dəki sütun GROUP BY-da deyil və aqreqat deyil |
+| `column reference "id" is ambiguous` | JOIN olan sorğuda `Col` sabiti alias-sız yazılıb (`CashFlow.Col.ID`); cədvəl adlı sabit (`CashFlow.ID`) və ya `"t." + CashFlow.Col.ID` yazın |
+
+## 12. Tam nümunə: hesabat servisi
+
+Custom alias, hesablanmış sütunlar, dinamik sıralama və səhifələmə bir yerdə:
+
+```java
+@Service
+public class WarehouseFlowReportService {
+
+    private static final String T = "t.";    // warehouse_flow
+    private static final String T1 = "t1.";  // product
+    private static final String W = "w.";    // warehouse
+
+    public Map<String, Object> getWarehouseFlow(WarehouseFlowRequestDto dto) {
+        MyBatisQuery query = MyBatisQuery.from(WarehouseFlow.TABLE_NAME, "t")
+            .select(
+                T + WarehouseFlow.Col.ID,
+                T + WarehouseFlow.Col.OPERATION_DATE,
+                T + WarehouseFlow.Col.QUANTITY,
+                T1 + Product.Col.PRODUCT_NAME,
+                W + Warehouse.Col.RESPONSIBLE_PERSON)
+            .selectAs("(" + T + WarehouseFlow.Col.AVERAGE_COST + " + " + T + WarehouseFlow.Col.PURCHASE_EXPENSE + ")",
+                      "averageCost")
+            .leftJoin(Product.TABLE_NAME, "t1")
+                .on(T + WarehouseFlow.Col.FK_PRODUCT_ID, T1 + Product.Col.ID)
+                .andOn(T1 + Product.Col.STATUS, Op.EQUAL, "A")
+                .done()
+            .leftJoin(Warehouse.TABLE_NAME, "w", T + WarehouseFlow.Col.FK_WAREHOUSE_ID, W + Warehouse.Col.ID)
+                .done();
+
+        applyFilters(query, dto);
+
+        SelectTable result = query
+            .orderBy(dto.getOrderByDirection())
+            .defaultOrderBy(T + WarehouseFlow.Col.OPERATION_DATE, "DESC")
+            .page(dto.getPageNumber(), dto.getPageSize() != null ? dto.getPageSize() : 20)
+            .withCount()
+            .execute();
+
+        return Map.of("flowList", result.getList(), "rowCount", result.getTotalCount());
+    }
+
+    private void applyFilters(MyBatisQuery query, WarehouseFlowRequestDto dto) {
+        query.filter(T + WarehouseFlow.Col.STATUS, Op.EQUAL, "A")
+             .filter(T + WarehouseFlow.Col.ACTION_TYPE, Op.EQUAL, dto.getActionType())
+             .filter(T + WarehouseFlow.Col.FK_PRODUCT_ID, Op.IN, dto.getFkProductId())
+             .filter(T1 + Product.Col.FK_PRODUCT_GROUP_ID, Op.IN, dto.getFkProductGroupId())
+             .filter(W + Warehouse.Col.RESPONSIBLE_PERSON, Op.IN, dto.getResponsiblePerson());
+    }
+}
+```
+
+Eyni hesabatın siyahı və cəm sorğusu (alias-sız) üçün: `cheweek_my_batis` layihəsindəki `CashFlowReportService`.
+
+## 13. Diqqət ediləcək məqamlar
+
+| Mövzu | Nə bilməli | Tövsiyə |
+|---|---|---|
+| Sütun adları və ifadələr | `select`, `filter`-in sütunu, `groupBy`, `selectAs` ifadəsi və s. SQL-ə olduğu kimi yazılır | Frontend məlumatından qurmayın; sıralama üçün `orderBy(List)` |
+| `globalFilter(Map)` | Açarlar sütun adı kimi SQL-ə yazılır | Frontend-dən gələn Map-i birbaşa ötürməyin |
+| `caseWhen`, `coalesce`, `concat` dəyərləri | Parametr deyil, escape olunmuş literal kimi yazılır | Təhlükəsizdir, amma SQL logda və plan keşində dəyər görünür; dəyişən dəyər üçün `filter` istifadə edin |
+| `orFilter` | Qrupun bir şərti boş dəyər səbəbindən atlanarsa, qalan şərt tək tətbiq olunur | Axtarış qruplarında hamısına eyni dəyəri verin |
+| Generator | Sxem adı `TABLE_NAME`-ə daxil deyil (`backlog.user` → `user`) | Lazım olduqda sxemi əl ilə yazın |

@@ -337,7 +337,7 @@ public class MyBatisQueryBuilderTest {
 
         logger.info("Generated SQL: {}", sql);
 
-        assertTrue(sql.contains("AS name"));
+        assertTrue(sql.contains("AS \"name\""));
     }
 
     @Test
@@ -390,5 +390,103 @@ public class MyBatisQueryBuilderTest {
 
         // Global filter should add multiple conditions
         assertEquals(2, context.getFilters().size());
+    }
+
+    // ============ Table-qualified columns / alias rewrite ============
+
+    private static String selectSql(MyBatisQuery query) {
+        QueryContext context = query.getContext();
+        return DynamicSqlProvider.buildSelectSql(
+                Map.of("query", context, "params", new HashMap<>(context.getParameters())));
+    }
+
+    @Test
+    public void testQualifiedColumnsWithoutAlias() {
+        String sql = selectSql(MyBatisQuery.from("cash_flow")
+                .select("cash_flow.id", "cash_item.fk_cash_item_group")
+                .leftJoin("cash_item", "cash_flow.fk_cash_item_id", "cash_item.id").done()
+                .filter("cash_flow.status", Op.EQUAL, "A")
+                .orderBy("cash_flow.operation_date", "DESC"));
+
+        assertEquals("SELECT cash_flow.id, cash_item.fk_cash_item_group FROM cash_flow"
+                + " LEFT JOIN cash_item ON cash_flow.fk_cash_item_id = cash_item.id"
+                + " WHERE cash_flow.status = #{params.p0} ORDER BY cash_flow.operation_date DESC", sql);
+    }
+
+    @Test
+    public void testQualifiedColumnsRewrittenToAlias() {
+        String sql = selectSql(MyBatisQuery.from("cash_flow", "t")
+                .select("cash_flow.id", "cash_item.fk_cash_item_group AS grp")
+                .leftJoin("cash_item", "t1", "cash_flow.fk_cash_item_id", "cash_item.id").done()
+                .filter("cash_flow.status", Op.EQUAL, "A")
+                .groupBy("cash_flow.id", "cash_item.fk_cash_item_group")
+                .agg(Agg.SUM, "cash_flow.total_price", "totalPrice")
+                .orderBy("cash_flow.operation_date", "DESC"));
+
+        assertEquals("SELECT t.id, t1.fk_cash_item_group AS grp, SUM(t.total_price) AS \"totalPrice\""
+                + " FROM cash_flow t LEFT JOIN cash_item t1 ON t.fk_cash_item_id = t1.id"
+                + " WHERE t.status = #{params.p0} GROUP BY t.id, t1.fk_cash_item_group"
+                + " ORDER BY t.operation_date DESC", sql);
+    }
+
+    @Test
+    public void testAliasRewriteDoesNotTouchSimilarNames() {
+        // "flow" alias-ı "cash_flow." və ya "x.flow." hissələrinə toxunmamalıdır
+        String sql = selectSql(MyBatisQuery.from("flow", "f")
+                .select("flow.id", "cash_flow.id", "public.flow.id", "t.id"));
+
+        assertEquals("SELECT f.id, cash_flow.id, public.flow.id, t.id FROM flow f", sql);
+    }
+
+    @Test
+    public void testColHelperForSelfJoin() {
+        assertEquals("t2.id", MyBatisQuery.col("t2", "cash_flow.id"));
+        assertEquals("id", MyBatisQuery.col(null, "cash_flow.id"));
+        assertEquals("t2.id", MyBatisQuery.col("t2", "id"));
+    }
+
+    @Test
+    public void testPageAfterFilterBindsOwnParams() {
+        MyBatisQuery query = MyBatisQuery.from("users", "u")
+                .page(2, 10)
+                .filter("u.status", Op.EQUAL, "A");
+        String sql = selectSql(query);
+        assertTrue(sql, sql.endsWith("WHERE u.status = #{params.p2} LIMIT #{params.p0} OFFSET #{params.p1}"));
+        assertEquals(20, query.getContext().getParameters().get("p1"));
+    }
+
+    @Test
+    public void testSelfJoinFirstUseWithoutAlias() {
+        // from alias-sız: "cash_flow.x" -> əsas cədvəl, ikinci istifadə "t2." ilə
+        String sql = selectSql(MyBatisQuery.from("cash_flow")
+                .select("cash_flow.id", "t2.id AS parent_id")
+                .leftJoin("cash_flow", "t2", "cash_flow.fk_parent_id", "t2.id").done()
+                .filter("cash_flow.status", Op.EQUAL, "A"));
+
+        assertEquals("SELECT cash_flow.id, t2.id AS parent_id FROM cash_flow"
+                + " LEFT JOIN cash_flow t2 ON cash_flow.fk_parent_id = t2.id"
+                + " WHERE cash_flow.status = #{params.p0}", sql);
+    }
+
+    @Test
+    public void testSelfJoinBothAliased() {
+        // from alias "t": "cash_flow.x" -> t, ikinci istifadə "t2." ilə
+        String sql = selectSql(MyBatisQuery.from("cash_flow", "t")
+                .select("cash_flow.id", MyBatisQuery.col("t2", "cash_flow.id") + " AS parent_id")
+                .leftJoin("cash_flow", "t2", "cash_flow.fk_parent_id", "t2.id").done());
+
+        assertEquals("SELECT t.id, t2.id AS parent_id FROM cash_flow t"
+                + " LEFT JOIN cash_flow t2 ON t.fk_parent_id = t2.id", sql);
+    }
+
+    @Test
+    public void testJoinOnValueIsParameterized() {
+        MyBatisQuery query = MyBatisQuery.from("warehouse_flow", "t")
+                .leftJoin("product", "t1").on("t.fk_product_id", "t1.id").andOn("t1.status", Op.EQUAL, "A").done()
+                .filter("t.status", Op.EQUAL, "A");
+        String sql = selectSql(query);
+        assertEquals("SELECT * FROM warehouse_flow t LEFT JOIN product t1 ON t.fk_product_id = t1.id"
+                + " AND t1.status = #{params.p0} WHERE t.status = #{params.p1}", sql);
+        assertEquals("A", query.getContext().getParameters().get("p0"));
     }
 }

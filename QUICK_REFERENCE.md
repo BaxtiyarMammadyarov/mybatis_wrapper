@@ -1,213 +1,128 @@
-# MyBatis Fluent Query Builder - Sürətli Referensə
+# Qısa Arayış
 
-Bir səhifəli API cheat sheet.
+Təfərrüatlar: [USAGE_GUIDE.md](USAGE_GUIDE.md)
 
----
-
-## ⚡ Sürətli Başlama
+## Şablon
 
 ```java
-// 1. SqlSession inject et
-@Autowired
-private SqlSession sqlSession;
+SelectTable r = MyBatisQuery.from(Table.TABLE_NAME)            // və ya from(Table.TABLE_NAME, "t")
+    .select(Table.COL_A, Table.COL_B)
+    .leftJoin(Other.TABLE_NAME, Table.FK_OTHER_ID, Other.ID).done()
+    .filter(Table.STATUS, Op.EQUAL, "A")                       // null/""/boş list -> atlanır
+    .groupBy(...).agg(Agg.SUM, Table.AMOUNT, "amount")
+    .orderBy(dto.getOrderByDirection())                        // frontend: [{"amount":"desc"}]
+    .defaultOrderBy(Table.CREATED_DATE, "DESC")
+    .page(dto.getPageNumber(), dto.getPageSize())              // 0-dan
+    .withCount()
+    .execute();
 
-// 2. Query qurun
-SelectTable result = MyBatisQuery
-    .from("table_name", "alias")
-    .select("alias.id", "alias.name")
-    .filter("alias.id", Op.EQUAL, 5)
-    .execute(sqlSession);
-
-// 3. Nəticələri istifadə edin
-List<Map<String, Object>> rows = result.getRows();
+r.getList();        // List<Map<String,Object>>, açarlar camelCase
+r.getTotalCount();  // withCount() ilə
 ```
 
----
+## Sütun sabitləri
 
-## 🔧 Əsas Methods
+| Yazılış | Dəyər | Nə vaxt |
+|---|---|---|
+| `CashFlow.ID` | `"cash_flow.id"` | Alias-sız; alias verilibsə avtomatik `t.id` olur |
+| `"t." + CashFlow.Col.ID` | `"t.id"` | Custom alias, self-join |
+| `MyBatisQuery.col("t2", CashFlow.ID)` | `"t2.id"` | Self-join-də ikinci alias |
 
-| Method | Parametr | Məqsəd |
-|--------|----------|--------|
-| `from(table, alias)` | String, String | Cədvəldən başla |
-| `select(columns...)` | String... | Sütunları seç |
-| `filter(col, op, value)` | String, Op, Object | WHERE şərti |
-| `leftJoin(table, alias, key1, key2)` | 4x String | LEFT JOIN |
-| `innerJoin(table, alias, key1, key2)` | 4x String | INNER JOIN |
-| `groupBy(columns...)` | String... | GROUP BY |
-| `agg(col, func, alias)` | String, Agg, String | Aggregation |
-| `orderBy(col, dir)` | String, String | ORDER BY (ASC/DESC) |
-| `page(num, size)` | int, int | PAGINATION |
-| `withCount()` | - | Total sayını al |
-| `execute(session)` | SqlSession | Çalıştır |
+## SELECT
 
----
+| Metod | Nəticə |
+|---|---|
+| `select(a, b)` | `a, b` (boşdursa `*`) |
+| `select(X + " as some_name")` | açar `someName` |
+| `selectAs(expr, "alias")` | `expr AS "alias"` |
+| `distinct()` | `SELECT DISTINCT` |
+| `selectRound(col, 2, "alias")` | `ROUND(col, 2) AS "alias"` |
+| `concat("alias", " ", a, b)` | `CONCAT(a, ' ', b) AS "alias"` |
+| `coalesce("alias", "-", a, b)` | `COALESCE(a, b, '-') AS "alias"` |
+| `computedColumn("alias", "t", MathOp.MULTIPLY, "price", "t", "qty")` | `(t.price * t.qty) AS "alias"` |
+| `caseWhen(col, Op.EQUAL, "A", "Aktiv", "Passiv", "alias")` | `CASE WHEN col = 'A' THEN ... END AS "alias"` |
 
-## 📝 Nümünələr
-
-### Basit SELECT
-```java
-MyBatisQuery.from("users", "u")
-    .select("u.id", "u.name")
-    .orderBy("u.name", "ASC")
-    .execute(sqlSession);
-```
-
-### WHERE Şərti
-```java
-MyBatisQuery.from("users", "u")
-    .select("u.id", "u.name", "u.email")
-    .filter("u.id", Op.EQUAL, 5)
-    .filter("u.name", Op.LIKE, "%John%")
-    .execute(sqlSession);
-```
-
-### JOIN
-```java
-MyBatisQuery.from("employees", "e")
-    .select("e.name", "c.name as company")
-    .leftJoin("companies", "c", "e.company_id", "c.id")
-    .execute(sqlSession);
-```
-
-### GROUP BY
-```java
-MyBatisQuery.from("orders", "o")
-    .select("o.customer_id", "c.name")
-    .leftJoin("customers", "c", "o.customer_id", "c.id")
-    .groupBy("o.customer_id", "c.name")
-    .agg("o.id", Agg.COUNT, "order_count")
-    .execute(sqlSession);
-```
-
-### PAGINATION
-```java
-MyBatisQuery.from("products", "p")
-    .select("p.id", "p.name", "p.price")
-    .page(2, 50)      // Page 2, 50 items/page
-    .withCount()      // Total sayı
-    .execute(sqlSession);
-
-// Nəticə
-SelectTable result = ...;
-List<Map<String, Object>> page = result.getRows();
-Long totalCount = result.getTotalCount();
-```
-
----
-
-## 🔍 Operation Types (Op)
-
-```
-EQUAL             =
-NOT_EQUAL         !=
-LIKE              LIKE
-NOT_LIKE          NOT LIKE
-IN                IN (...)
-NOT_IN            NOT IN (...)
-GREATER_THAN      >
-LESS_THAN         <
-GREATER_EQUAL     >=
-LESS_EQUAL        <=
-BETWEEN           BETWEEN x AND y
-IS_NULL           IS NULL
-IS_NOT_NULL       IS NOT NULL
-```
-
----
-
-## 📊 Aggregation Functions (Agg)
-
-```
-SUM               SUM()
-AVG               AVG()
-COUNT             COUNT()
-MAX               MAX()
-MIN               MIN()
-```
-
----
-
-## 📤 SelectTable - Nəticə Holder
+## JOIN
 
 ```java
-SelectTable result = query.execute(sqlSession);
-
-// Cərgələri al
-List<Map<String, Object>> rows = result.getRows();
-
-// Total sayı (əgər withCount() çağrılmışsa)
-Long total = result.getTotalCount();
-
-// İterate et
-for (Map<String, Object> row : rows) {
-    Long id = ((Number) row.get("id")).longValue();
-    String name = (String) row.get("name");
-}
+.leftJoin(T2.TABLE_NAME, T1.FK_ID, T2.ID).done()                     // alias-sız
+.leftJoin(T2.TABLE_NAME, "b", "a." + T1.Col.FK_ID, "b." + T2.Col.ID).done()
+.leftJoin(T2.TABLE_NAME, "b").on(left, right).andOn(col, Op.EQUAL, "A").andOnIsNotNull(col).done()
 ```
+`innerJoin`, `rightJoin`, `fullJoin` eyni formalardadır. **`.done()` unudulmasın.**
 
----
+## Op
 
-## 🔗 Zəncirvari API
-
-Hamısı zəncirvari:
+| Op | SQL | Dəyər |
+|---|---|---|
+| `EQUAL` / `NOT_EQUAL` | `=` / `!=` | tək |
+| `GREATER_THAN` / `GREATER_THAN_OR_EQUAL` | `>` / `>=` | tək |
+| `LESS_THAN` / `LESS_THAN_OR_EQUAL` | `<` / `<=` | tək |
+| `IN` / `NOT_IN` | `IN (...)` | Collection / massiv / tək |
+| `LIKE` / `NOT_LIKE` | `LIKE` | `"%x%"` |
+| `IS_NULL` / `IS_NOT_NULL` | `IS NULL` | `filter(col, op)` |
+| `BETWEEN` | `BETWEEN ? AND ?` | `List.of(from, to)` və ya `between(col, from, to)` |
 
 ```java
-MyBatisQuery.from("t", "t")
-    .select("t.id")           // MyBatisQuery qaytarır
-    .filter("t.id", Op.EQUAL, 5)  // MyBatisQuery qaytarır
-    .orderBy("t.id", "ASC")   // MyBatisQuery qaytarır
-    .execute(sqlSession);     // SelectTable qaytarır
+.between(col, from, to)                       // biri null -> >= və ya <=
+.orFilter("g", a, Op.LIKE, x).orFilter("g", b, Op.LIKE, x)   // ... AND (a LIKE ? OR b LIKE ?)
 ```
 
----
-
-## 💾 Service Template
+## Aqreqat
 
 ```java
-@Service
-public class MyService {
-    
-    @Autowired
-    private SqlSession sqlSession;
-    
-    public List<Map<String, Object>> getAll() {
-        SelectTable result = MyBatisQuery
-            .from("table", "t")
-            .select("t.id", "t.name")
-            .execute(sqlSession);
-        return result.getRows();
-    }
-    
-    public Map<String, Object> getById(Long id) {
-        SelectTable result = MyBatisQuery
-            .from("table", "t")
-            .select("t.id", "t.name")
-            .filter("t.id", Op.EQUAL, id)
-            .execute(sqlSession);
-        return result.getRows().isEmpty() ? null : result.getRows().get(0);
-    }
-}
+.agg(Agg.SUM, col, "alias")                      // SUM(col) AS "alias"
+.agg(Agg.SUM, col, "alias", 2, "DESC")           // ROUND(SUM(col), 2) ... ORDER BY "alias" DESC
+.havingFilter("SUM(" + col + ")", Op.GREATER_THAN, 100)   // HAVING-də alias yox, ifadə
+```
+`Agg`: `SUM`, `AVG`, `COUNT`, `MAX`, `MIN`
+
+## Sıralama
+
+| Metod | Qeyd |
+|---|---|
+| `orderBy(col, "DESC")` | sabit |
+| `orderBy("a asc, b desc")` | mətn |
+| `orderBy(List<Map<String,String>>)` | frontend; sahə SELECT-dən tapılır, naməlum → `InvalidQueryException` |
+| `defaultOrderBy(col, "DESC")` | yalnız başqa sıralama yoxdursa |
+
+## Səhifələmə / say
+
+| Metod | Qeyd |
+|---|---|
+| `page(n, size)` | `n` 0-dan; `size` null/≤0 → səhifələmə yox |
+| `withCount()` | `getTotalCount()` doldurulur |
+| `skipCount()` | sayı söndürür |
+| `onlyCount()` | yalnız say (`withCount()` ilə) |
+
+## İcra
+
+| Metod | Qeyd |
+|---|---|
+| `execute()` | default SqlSession (Spring-də avtomatik) |
+| `execute(sqlSession)` | öz session-unuz |
+
+## Konfiqurasiya (application.yaml)
+
+```yaml
+mybatis-fluent:
+  show-sql: true                # SQL-i INFO ilə logla
+logging:
+  level:
+    az.mbm.wapper.sql: DEBUG    # və ya yalnız DEBUG-da
 ```
 
----
+## Generator (build.gradle → generateModels args)
 
-## 🎯 Tips
+```
+'typeMapping=numeric:Long,timestamptz:OffsetDateTime'
+'columnTypeMapping=cash_flow.total_price:BigDecimal'
+```
+Təfərrüat: [MODEL_GENERATOR.md](MODEL_GENERATOR.md)
 
-- ✅ Əl ilə result mapping yazma - Stream ilə çevir
-- ✅ Complex queries - Subqueries yazan zaman test et
-- ✅ Null checks - Optional istifadə et
-- ✅ Performance - PAGINATION istifadə et
+## Yadda saxla
 
----
-
-## ❌ Etməmə Lazım Gələnlər
-
-- ❌ XML mapper faylları
-- ❌ @Select annotations
-- ❌ Manual JDBC
-- ❌ SQL concatenation
-- ❌ CREATE/UPDATE/DELETE (read-only)
-
----
-
-**Başla! Kodlama zamanı bu səhifəyə qayıt!** 🚀
+- Sütun adları və ifadələr SQL-ə birbaşa yazılır; frontend məlumatından qurmayın. Dəyərlər isə həmişə parametrdir.
+- `bigint` tarix sütunları (`yyyyMMddHHmmss`) üçün ədəd göndərin, `LocalDate` yox.
+- Kitabxananın metodları alias-ı dırnaqla yazır; `select("x AS camelCase")` isə kiçik hərfə çevrilir, orada snake_case yazın.
+- NULL sütunlar nəticə Map-inə düşmür (`call-setters-on-nulls: true` ilə düşür).

@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "mybatis-fluent.show-sql",
+      "type": "java.lang.Boolean",
+      "defaultValue": false,
+      "description": "Generasiya olunan SQL-i parametrlər yerinə qoyulmuş halda INFO səviyyəsində loglayır. false olduqda SQL yalnız 'az.mbm.wapper.sql' logger-i DEBUG olanda yazılır."
+    }
+  ]
+}

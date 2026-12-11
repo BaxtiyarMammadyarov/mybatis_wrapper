@@ -18,8 +18,12 @@ public class QueryContext {
     private List<AggregateColumn> aggregates = new ArrayList<>();
     private List<FilterClause> havingFilters = new ArrayList<>();
     private List<OrderByColumn> orderByColumns = new ArrayList<>();
+    private List<Map<String, String>> requestedOrders = new ArrayList<>();
+    private List<OrderByColumn> defaultOrders = new ArrayList<>();
     private Integer pageNumber;
     private Integer pageSize;
+    private String limitParamKey;
+    private String offsetParamKey;
     private boolean distinct = false;
     private boolean withCount = false;
     private boolean skipCount = false;
@@ -72,6 +76,16 @@ public class QueryContext {
         return orderByColumns;
     }
 
+    /** Frontend-dən gələn sıralama: [{"productName": "asc"}] */
+    public List<Map<String, String>> getRequestedOrders() {
+        return requestedOrders;
+    }
+
+    /** Heç bir sıralama verilmədikdə istifadə olunur */
+    public List<OrderByColumn> getDefaultOrders() {
+        return defaultOrders;
+    }
+
     public Integer getPageNumber() {
         return pageNumber;
     }
@@ -86,6 +100,22 @@ public class QueryContext {
 
     public void setPageSize(Integer pageSize) {
         this.pageSize = pageSize;
+    }
+
+    public String getLimitParamKey() {
+        return limitParamKey;
+    }
+
+    public void setLimitParamKey(String limitParamKey) {
+        this.limitParamKey = limitParamKey;
+    }
+
+    public String getOffsetParamKey() {
+        return offsetParamKey;
+    }
+
+    public void setOffsetParamKey(String offsetParamKey) {
+        this.offsetParamKey = offsetParamKey;
     }
 
     public boolean isDistinct() {

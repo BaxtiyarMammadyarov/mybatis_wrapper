@@ -19,6 +19,35 @@ public class ModelGenerator {
     private List<String> schemas = new ArrayList<>();
     private String driverClass = "org.postgresql.Driver";
 
+    // İstifadəçi tip xəritələri: DB tip adı (numeric, int8, timestamp...) -> Java tipi
+    private final Map<String, String> typeMappings = new LinkedHashMap<>();
+    // Sütun üzrə xəritə: "cash_flow.total_price" -> Java tipi (typeMappings-dən üstündür)
+    private final Map<String, String> columnTypeMappings = new LinkedHashMap<>();
+
+    // Qısa adlar: "BigDecimal" yazmaq kifayətdir
+    private static final Map<String, String> JAVA_TYPE_ALIASES = Map.ofEntries(
+            Map.entry("bigdecimal", "java.math.BigDecimal"),
+            Map.entry("biginteger", "java.math.BigInteger"),
+            Map.entry("localdate", "java.time.LocalDate"),
+            Map.entry("localdatetime", "java.time.LocalDateTime"),
+            Map.entry("localtime", "java.time.LocalTime"),
+            Map.entry("offsetdatetime", "java.time.OffsetDateTime"),
+            Map.entry("instant", "java.time.Instant"),
+            Map.entry("uuid", "java.util.UUID"),
+            Map.entry("date", "java.util.Date"),
+            Map.entry("timestamp", "java.sql.Timestamp"),
+            Map.entry("long", "Long"),
+            Map.entry("integer", "Integer"),
+            Map.entry("int", "Integer"),
+            Map.entry("short", "Short"),
+            Map.entry("double", "Double"),
+            Map.entry("float", "Float"),
+            Map.entry("boolean", "Boolean"),
+            Map.entry("string", "String"),
+            Map.entry("object", "Object"),
+            Map.entry("byte[]", "byte[]")
+    );
+
     public ModelGenerator jdbcUrl(String url) {
         this.jdbcUrl = url;
         return this;
@@ -45,6 +74,67 @@ public class ModelGenerator {
         return this;
     }
 
+    /**
+     * DB tipini Java tipinə xəritələ: typeMapping("numeric", "Long").
+     * dbType - DB-nin tip adı (Postgres: numeric, int8, int4, varchar, text, timestamp, date, bool, float8, uuid ...)
+     * javaType - tam ad (java.math.BigDecimal) və ya qısa ad (BigDecimal, Long, LocalDate ...)
+     */
+    public ModelGenerator typeMapping(String dbType, String javaType) {
+        typeMappings.put(normalizeKey(dbType), resolveJavaType(javaType));
+        return this;
+    }
+
+    public ModelGenerator typeMappings(Map<String, String> mappings) {
+        mappings.forEach(this::typeMapping);
+        return this;
+    }
+
+    /**
+     * Konkret sütun üçün tip: columnTypeMapping("cash_flow.total_price", "BigDecimal").
+     * typeMapping-dən üstündür.
+     */
+    public ModelGenerator columnTypeMapping(String tableDotColumn, String javaType) {
+        columnTypeMappings.put(normalizeKey(tableDotColumn), resolveJavaType(javaType));
+        return this;
+    }
+
+    public ModelGenerator columnTypeMappings(Map<String, String> mappings) {
+        mappings.forEach(this::columnTypeMapping);
+        return this;
+    }
+
+    /**
+     * "numeric:Long,int8:Long" formatını Map-ə çevirir (GeneratorMain / Gradle arqumentləri üçün).
+     */
+    public static Map<String, String> parseMappings(String spec) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (spec == null || spec.isBlank()) {
+            return result;
+        }
+        for (String entry : spec.split(",")) {
+            String e = entry.trim();
+            if (e.isEmpty()) {
+                continue;
+            }
+            int idx = e.lastIndexOf(':');
+            if (idx <= 0 || idx == e.length() - 1) {
+                throw new IllegalArgumentException(
+                        "Yanlış tip xəritəsi: '" + e + "'. Format: dbTip:JavaTip (məs. numeric:Long)");
+            }
+            result.put(e.substring(0, idx).trim(), e.substring(idx + 1).trim());
+        }
+        return result;
+    }
+
+    static String resolveJavaType(String javaType) {
+        String t = javaType.trim();
+        return JAVA_TYPE_ALIASES.getOrDefault(t.toLowerCase(Locale.ROOT), t);
+    }
+
+    private static String normalizeKey(String key) {
+        return key.trim().replace("\"", "").toLowerCase(Locale.ROOT);
+    }
+
     public ModelGenerator driverClass(String driver) {
         this.driverClass = driver;
         return this;
@@ -58,6 +148,12 @@ public class ModelGenerator {
         System.out.println("   Database: " + jdbcUrl);
         System.out.println("   Package: " + targetPackage);
         System.out.println("   Path: " + targetPath);
+        if (!typeMappings.isEmpty()) {
+            System.out.println("   Tip xəritəsi: " + typeMappings);
+        }
+        if (!columnTypeMappings.isEmpty()) {
+            System.out.println("   Sütun tip xəritəsi: " + columnTypeMappings);
+        }
         
         Class.forName(driverClass);
         
@@ -65,6 +161,7 @@ public class ModelGenerator {
             DatabaseMetaData dbMeta = conn.getMetaData();
             
             int generatedCount = 0;
+            int skippedCount = 0;
             
             for (String schema : schemas) {
                 System.out.println("\n📊 Schema: " + schema);
@@ -80,10 +177,18 @@ public class ModelGenerator {
                         continue;
                     }
                     
+                    // ✅ Invalid class names skip et
+                    String className = toCamelCase(tableName, true);
+                    if (!isValidClassName(className)) {
+                        System.out.println("   ⏭️  " + tableName + " - Invalid class name: " + className);
+                        skippedCount++;
+                        continue;
+                    }
+                    
                     List<ColumnInfo> columns = getColumns(dbMeta, schema, tableName);
                     if (!columns.isEmpty()) {
                         generateModelClass(tableName, columns);
-                        System.out.println("   ✅ " + tableName + " -> " + toCamelCase(tableName, true) + ".java");
+                        System.out.println("   ✅ " + tableName + " -> " + className + ".java");
                         generatedCount++;
                     }
                 }
@@ -91,7 +196,33 @@ public class ModelGenerator {
             }
             
             System.out.println("\n✅ " + generatedCount + " model class(es) generated!");
+            if (skippedCount > 0) {
+                System.out.println("⏭️  " + skippedCount + " table(s) skipped (invalid names)");
+            }
         }
+    }
+
+    /**
+     * Class adının valid olub olmadığını yoxla
+     */
+    private boolean isValidClassName(String className) {
+        if (className == null || className.isEmpty()) {
+            return false;
+        }
+        
+        // Java class adı letters, digits və underscores ilə başlamalı
+        if (!Character.isJavaIdentifierStart(className.charAt(0))) {
+            return false;
+        }
+        
+        // Hamısı valid olmalı
+        for (char c : className.toCharArray()) {
+            if (!Character.isJavaIdentifierPart(c)) {
+                return false;
+            }
+        }
+        
+        return true;
     }
 
     /**
@@ -110,7 +241,7 @@ public class ModelGenerator {
             
             ColumnInfo col = new ColumnInfo();
             col.setColumnName(columnName);
-            col.setJavaType(sqlTypeToJavaType(dataType, typeName));
+            col.setJavaType(resolveColumnType(tableName, columnName, dataType, typeName));
             col.setNullable(nullable);
             
             columns.add(col);
@@ -138,14 +269,25 @@ public class ModelGenerator {
         code.append("    public static final String TABLE_NAME = \"")
             .append(tableName).append("\";\n\n");
         
-        // ✅ Column name constants (camelCase)
+        // ✅ Column constants - cədvəl adı ilə: "cash_flow.id".
+        // Alias yazmadan birbaşa select/filter-də istifadə olunur; alias verilibsə kütüphane özü çevirir.
         for (ColumnInfo col : columns) {
-            String camelFieldName = toCamelCase(col.getColumnName(), false);
             String constantName = col.getColumnName().toUpperCase();
             code.append("    public static final String ").append(constantName)
-                .append(" = \"").append(camelFieldName).append("\";\n");
+                .append(" = \"").append(tableName).append(".").append(col.getColumnName()).append("\";\n");
         }
         code.append("\n");
+
+        // ✅ Cədvəl adı olmayan sütun adları - alias ilə istifadə üçün: "t2." + CashFlow.Col.ID
+        code.append("    /** Sütun adları cədvəl adı olmadan, alias ilə istifadə üçün: \"t2.\" + ")
+            .append(className).append(".Col.ID */\n");
+        code.append("    public static final class Col {\n");
+        code.append("        private Col() {\n        }\n\n");
+        for (ColumnInfo col : columns) {
+            code.append("        public static final String ").append(col.getColumnName().toUpperCase())
+                .append(" = \"").append(col.getColumnName()).append("\";\n");
+        }
+        code.append("    }\n\n");
         
         // Fields
         for (ColumnInfo col : columns) {
@@ -180,13 +322,32 @@ public class ModelGenerator {
     }
 
     /**
-     * SQL tipini Java tipinə çevir
+     * Sütunun Java tipi: əvvəl sütun xəritəsi, sonra DB tip xəritəsi, sonra standart çevirmə.
+     */
+    String resolveColumnType(String tableName, String columnName, int sqlType, String typeName) {
+        String byColumn = columnTypeMappings.get(normalizeKey(tableName + "." + columnName));
+        if (byColumn != null) {
+            return byColumn;
+        }
+        if (typeName != null) {
+            String byType = typeMappings.get(normalizeKey(typeName));
+            if (byType != null) {
+                return byType;
+            }
+        }
+        return sqlTypeToJavaType(sqlType, typeName);
+    }
+
+    /**
+     * SQL tipini Java tipinə çevir (standart)
      */
     private String sqlTypeToJavaType(int sqlType, String typeName) {
         switch (sqlType) {
             case Types.BIGINT:
-            case Types.NUMERIC:
                 return "Long";
+            case Types.NUMERIC:
+            case Types.DECIMAL:
+                return "java.math.BigDecimal";
             case Types.INTEGER:
             case Types.SMALLINT:
                 return "Integer";
@@ -194,7 +355,6 @@ public class ModelGenerator {
             case Types.REAL:
                 return "Float";
             case Types.DOUBLE:
-            case Types.DECIMAL:
                 return "Double";
             case Types.BOOLEAN:
             case Types.BIT:

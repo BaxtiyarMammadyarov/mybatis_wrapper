@@ -1,93 +1,109 @@
 # MyBatis Fluent Query Builder
 
-**Azərbaycanca | English**
+MyBatis üzərində zəncirvari (fluent) API ilə dinamik SQL sorğuları qurmaq üçün kitabxana.
+Verilənlər bazasından model sinifləri generasiya edir. Sorğunu Java-da yazırsınız, kitabxana
+təhlükəsiz (parametrləşdirilmiş) SQL qurur, icra edir və nəticəni `camelCase` açarlı `Map` siyahısı kimi qaytarır.
 
-MyBatis Fluent Query Builder, Java-da dinamik SQL sorğuları yazmaq üçün zəncirvari (fluent) API təmin edən güclü bir kitabxanadır.
+```java
+SelectTable result = MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .select(CashFlow.ID, CashFlow.OPERATION_DATE, CashItem.FK_OPERATION_TYPE)
+    .leftJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID).done()
+    .filter(CashFlow.STATUS, Op.EQUAL, "A")
+    .filter(CashFlow.ACTION_TYPE, Op.IN, dto.getActionType())      // null / boş list -> atlanır
+    .agg(Agg.SUM, CashFlow.TOTAL_PRICE, "totalPrice")
+    .groupBy(CashFlow.ID, CashFlow.OPERATION_DATE, CashItem.FK_OPERATION_TYPE)
+    .orderBy(dto.getOrderByDirection())                            // [{"totalPrice":"desc"}]
+    .defaultOrderBy(CashFlow.OPERATION_DATE, "DESC")
+    .page(dto.getPageNumber(), dto.getPageSize())                  // 0-dan başlayır
+    .withCount()
+    .execute();                                                    // SqlSession inject etmək lazım deyil
 
-## Haqqında
-
-Bu layihə MyBatis framework-ünü istifadə edərək SQL sorğuları qurmaq prosesini sadələşdirir. Zəncirvari API sayəsində kod oxunması və yazılması daha asandır.
-
-### Əsas Xüsusiyyətlər
-
-- **Fluent API**: Zəncirvari metod çağırışları ilə intuitiv sorğu qurma
-- **JOIN Dəstəyi**: INNER, LEFT, RIGHT, FULL OUTER JOIN əməliyyatları
-- **Dinamik SQL**: Parametrləşdirilmiş SQL sorğuları
-- **Aggregations**: SUM, AVG, COUNT, MAX, MIN funksiyaları
-- **Pagination**: Səhifələr halında nəticə almaq
-- **Filtering**: Mürəkkəb WHERE şərtləri
-- **GROUP BY & HAVING**: Qruplandırma və şərtlərdən sonra filtrasiya
-- **ORDER BY**: Nəticələrin sıralanması
-- **SELECT İlə Hesablamalar**: Computed columns, CONCAT, COALESCE və s.
-
-### Paket Strukturu
-
+result.getList();        // [{id: "...", operationDate: 20260911154600, fkOperationType: "mexaric", totalPrice: 84.04}, ...]
+result.getTotalCount();  // 337
 ```
-az.mbm.wapper
-├── core/
-│   ├── MyBatisQuery.java       (Əsas query builder)
-│   └── SelectTable.java         (Nəticə konteyner)
-├── model/
-│   ├── Op.java                  (SQL operatorları)
-│   ├── Agg.java                 (Aggregation funksiyaları)
-│   └── MathOp.java              (Riyazi operatorları)
-├── query/
-│   └── QueryContext.java        (Sorğu konteksti AST)
-├── provider/
-│   └── DynamicSqlProvider.java  (SQL builder)
-├── mapper/
-│   └── GenericMyBatisMapper.java (MyBatis mapper)
-└── config/
-    └── MyBatisConfiguration.java (Konfiqrasyon utility)
-```
+
+## Xüsusiyyətlər
+
+- **Fluent API:** select, join, filter, group by, having, order by, səhifələmə.
+- **Təhlükəsiz SQL:** bütün dəyərlər parametr kimi ötürülür. Frontend-dən gələn sıralama sahələri yalnız SELECT siyahısından qəbul olunur.
+- **Boş filtrlər avtomatik atlanır:** `null`, `""` və boş kolleksiya. `if` yazmağa ehtiyac yoxdur.
+- **Model generator:** DB-dən model sinifləri və sütun sabitləri (`CashFlow.ID`, `CashFlow.Col.ID`) yaradır. DB tipi → Java tipi xəritəsi konfiqurasiya olunur.
+- **Alias-sız və ya alias ilə:** `CashFlow.ID` (`"cash_flow.id"`) birbaşa işləyir. Alias verilsə, kitabxana onu özü çevirir.
+- **Spring Boot auto-configuration:** `SqlSession` inject etmək və `@MapperScan` yazmaq lazım deyil.
+- **Nəticə açarları camelCase-dir:** `fk_currency_id` → `fkCurrencyId`.
+- **SQL loglama:** parametrlər yerinə qoyulmuş SQL, icra müddəti və sətir sayı yazılır (`mybatis-fluent.show-sql`).
+
+## Tələblər
+
+| | Versiya |
+|---|---|
+| Java | 17+ |
+| MyBatis | 3.5.x |
+| Spring Boot (istəyə görə) | 3.x, `mybatis-spring-boot-starter` 3.x ilə |
+| Verilənlər bazası | PostgreSQL ilə test olunub |
 
 ## Qurulma
 
-### Gradle
+### 1. Kitabxananı local Maven-ə yayımlayın
 
-```gradle
+```bash
+cd mybatis_wapper
+./gradlew publishToMavenLocal
+```
+
+### 2. Layihənizə əlavə edin (Gradle)
+
+```groovy
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
 dependencies {
-    implementation 'org.apache.ibatis:ibatis-core:3.5.9'
-    implementation 'org.slf4j:slf4j-api:2.0.5'
-    
-    // Test dependencies
-    testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.h2database:h2:2.1.214'
+    implementation 'az.mbm:mybatis-fluent-builder:1.0.0'
+    implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.3'
+    runtimeOnly 'org.postgresql:postgresql:42.6.0'
 }
 ```
 
-### Maven
+### 3. Hazırdır
 
-```xml
-<dependency>
-    <groupId>org.apache.ibatis</groupId>
-    <artifactId>ibatis-core</artifactId>
-    <version>3.5.9</version>
-</dependency>
+Spring Boot-da əlavə konfiqurasiya lazım deyil: auto-configuration `SqlSessionTemplate`-i tapır,
+mapper-i qeydiyyatdan keçirir və `execute()`-u parametrsiz işlək edir. Təfərrüatlar: [SPRING_INTEGRATION.md](SPRING_INTEGRATION.md).
+
+## Sənədlər
+
+| Sənəd | Məzmun |
+|---|---|
+| [USAGE_GUIDE.md](USAGE_GUIDE.md) | **İstifadə kılavuzu:** bütün API, nümunələr, xətalar |
+| [QUICK_REFERENCE.md](QUICK_REFERENCE.md) | Bir səhifəlik qısa arayış |
+| [SPRING_INTEGRATION.md](SPRING_INTEGRATION.md) | Auto-configuration, `show-sql`, xəta idarəsi, Spring-siz istifadə |
+| [MODEL_GENERATOR.md](MODEL_GENERATOR.md) | Model generasiyası, sütun sabitləri, tip xəritəsi |
+| [CHANGELOG.md](CHANGELOG.md) | Dəyişikliklər, o cümlədən geriyə uyğun olmayanlar |
+
+Köhnə sənədlər [docs/archive/](docs/archive/) qovluğundadır. Onlar artıq aktual deyil.
+
+## Kitabxananı inkişaf etdirmək
+
+```bash
+./gradlew test                  # testlər (H2 ilə, DB lazım deyil)
+./gradlew publishToMavenLocal   # ~/.m2-yə yayımla
 ```
 
-## Sadə İstifadə Nümunəsi
+Paket strukturu:
 
-```java
-import az.mbm.wapper.core.MyBatisQuery;
-import az.mbm.wapper.model.Op;
-
-// Sadə SELECT sorğu
-MyBatisQuery query = MyBatisQuery.from("users", "u")
-    .select("u.id", "u.username", "u.email")
-    .filter("u.status", Op.EQUAL, "ACTIVE");
-
-QueryContext context = query.getContext();
+```
+az.mbm.wapper
+├── core       MyBatisQuery (giriş nöqtəsi), SelectTable, MyBatisQuerySession, SqlLogging, InvalidQueryException
+├── query      QueryContext (sorğunun modeli), OrderByResolver
+├── provider   DynamicSqlProvider (QueryContext -> SQL)
+├── mapper     GenericMyBatisMapper (@SelectProvider)
+├── model      Op, Agg, MathOp
+├── generator  ModelGenerator, GeneratorMain
+├── spring     MyBatisFluentAutoConfiguration
+└── config     MyBatisConfiguration (Spring-siz SqlSessionFactory)
 ```
 
 ## Lisenziya
 
 Apache License 2.0
-
-## Tərtibçi
-
-MyBatis Fluent Query Builder - 2024
-
-## Dəstək
-
-Problemlər və fikirləriniz üçün GitHub issue-ları qeyd etmələri xahiş olunur.

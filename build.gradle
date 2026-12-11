@@ -23,9 +23,14 @@ dependencies {
     // MyBatis
     implementation 'org.mybatis:mybatis:3.5.13'
 
+    // Spring Boot auto-configuration (istifadəçinin layihəsində artıq var, ona görə compileOnly)
+    compileOnly 'org.springframework.boot:spring-boot-autoconfigure:3.4.0'
+    compileOnly 'org.mybatis:mybatis-spring:3.0.3'
+
     // Logging
     implementation 'org.slf4j:slf4j-api:2.0.9'
-    implementation 'org.slf4j:slf4j-simple:2.0.9'
+    // Log implementasiyası yalnız testlər üçün; istifadəçi layihəsi öz logger-ini (Logback və s.) istifadə edir
+    testImplementation 'org.slf4j:slf4j-simple:2.0.9'
 
     // Testing
     testImplementation 'junit:junit:4.13.2'
