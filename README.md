@@ -29,6 +29,12 @@ MyBatisUpdate.table(CashFlow.TABLE_NAME)
     .set(CashFlow.Col.STATUS, "D")
     .where(CashFlow.ID, Op.EQUAL, dto.getId())   // null olarsa InvalidQueryException, UPDATE icra olunmur
     .execute();
+
+// DİQQƏT: fiziki (hard) silmədir, geri qaytarıla bilməz. "Soft delete" lazımdırsa status sütununu
+// yuxarıdakı kimi MyBatisUpdate ilə dəyişin.
+MyBatisDelete.from(CashFlow.TABLE_NAME)
+    .where(CashFlow.ID, Op.EQUAL, dto.getId())   // null olarsa InvalidQueryException, DELETE icra olunmur
+    .execute();                                  // hər icra WARN səviyyəsində loglanır (show-sql ayarından asılı olmayaraq)
 ```
 
 ## Xüsusiyyətlər
@@ -36,6 +42,8 @@ MyBatisUpdate.table(CashFlow.TABLE_NAME)
 - **Fluent API:** select, join, filter, group by, having, order by, səhifələmə.
 - **INSERT / UPDATE:** model obyektindən bütün sütunlarla insert, çox sətirli batch insert; WHERE-i məcburi və sərt olan update
   (şərtin dəyəri boş gələrsə xəta, bütün cədvəl heç vaxt yenilənmir).
+- **DELETE (fiziki silmə, diqqətli istifadə edin!):** eyni məcburi/sərt WHERE qaydaları update kimidir, əlavə olaraq
+  `optimisticLock(...)` dəstəklənir. Geri qaytarıla bilmədiyi üçün hər icra `WARN` səviyyəsində loglanır.
 - **Kilidləmə:** pessimistic (`forUpdate()`, `noWait()`, `skipLocked()`, transaction yoxlaması ilə) və optimistic
   (`optimisticLock(version, expected)` → `OptimisticLockException`).
 - **Təhlükəsiz SQL:** bütün dəyərlər parametr kimi ötürülür. Frontend-dən gələn sıralama sahələri yalnız SELECT siyahısından qəbul olunur.

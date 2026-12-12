@@ -6,8 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Hazır INSERT / UPDATE statement-i: SQL (#{params.pN} yer tutucuları ilə) və parametrlər.
- * MyBatisInsert.build() / MyBatisUpdate.build() qaytarır; SQL-i icra etmədən yoxlamaq üçün faydalıdır.
+ * Hazır INSERT / UPDATE / DELETE statement-i: SQL (#{params.pN} yer tutucuları ilə) və parametrlər.
+ * MyBatisInsert.build() / MyBatisUpdate.build() / MyBatisDelete.build() qaytarır; SQL-i icra etmədən
+ * yoxlamaq üçün faydalıdır.
  */
 public final class WriteStatement {
 
@@ -21,7 +22,7 @@ public final class WriteStatement {
         this.params = Collections.unmodifiableMap(params);
     }
 
-    /** insert / update */
+    /** insert / update / delete */
     public String getKind() {
         return kind;
     }

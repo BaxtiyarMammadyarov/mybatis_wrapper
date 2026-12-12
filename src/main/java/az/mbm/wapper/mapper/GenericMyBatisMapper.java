@@ -1,6 +1,7 @@
 package az.mbm.wapper.mapper;
 
 import az.mbm.wapper.provider.DynamicSqlProvider;
+import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
@@ -40,4 +41,11 @@ public interface GenericMyBatisMapper {
      */
     @UpdateProvider(type = DynamicSqlProvider.class, method = "buildWriteSql")
     int updateDynamic(Map<String, Object> context);
+
+    /**
+     * MyBatisDelete-in qurduğu DELETE statement-i (kontekst: sql, params, kind).
+     * Fiziki (hard) silmədir - geri qaytarıla bilməz.
+     */
+    @DeleteProvider(type = DynamicSqlProvider.class, method = "buildWriteSql")
+    int deleteDynamic(Map<String, Object> context);
 }

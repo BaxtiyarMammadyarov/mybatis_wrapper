@@ -1,6 +1,23 @@
 # Dəyişikliklər
 
-## 1.0.0 (cari, local)
+## 1.0.1
+
+### DELETE (yeni)
+
+- **`MyBatisDelete.from(table)`:** fiziki (hard) DELETE qurucusu. `MyBatisUpdate`-dəki eyni sərt qayda:
+  WHERE məcburidir, dəyəri `null` / boş / boş kolleksiya olan şərt `InvalidQueryException` verir və DELETE icra olunmur.
+- `optimisticLock(column, expected)` dəstəklənir — uyğun sətir yoxdursa (başqası artıq dəyişib/silibsə) `OptimisticLockException`.
+- ⚠️ **Fiziki silmədir, geri qaytarıla bilməz.** Soft-delete lazımdırsa `status` / `is_active` sütununu `MyBatisUpdate` ilə dəyişin.
+- Hər uğurlu DELETE, `show-sql` ayarından və log səviyyəsindən asılı olmayaraq, həmişə **`WARN`** səviyyəsində loglanır.
+- `GenericMyBatisMapper`-ə `deleteDynamic` əlavə olundu.
+
+### Yayım
+
+- Maven Central-a (Sonatype Central Portal) yayım Vanniktech `maven-publish` plugin-i ilə konfiqurasiya olundu
+  (imzalama, POM metadatası, `automaticRelease`).
+- Dublikat/işlənməyən `build.gradle` (Groovy) silindi; bütün build konfiqurasiyası vahid `build.gradle.kts`-dədir.
+
+## 1.0.0
 
 Versiya nömrəsi dəyişməyib, amma aşağıdakı dəyişikliklər mövcud kodu təsir edir.
 **⚠️** ilə işarələnənlər geriyə uyğun deyil.

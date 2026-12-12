@@ -53,6 +53,15 @@ public final class SqlLogging {
         log("[{}] {} ms, {}", kind, millis, result);
     }
 
+    /**
+     * DELETE icrasını göstərmək/show-sql ayarından asılı olmayaraq həmişə WARN səviyyəsində yazır:
+     * fiziki silmə geri qaytarıla bilmədiyi üçün sakitcə DEBUG-da gizlənməməlidir.
+     */
+    static void logDelete(String table, String sql, Map<String, Object> params, int affected, long millis) {
+        logger.warn("[delete] {} sətir FİZİKİ OLARAQ SİLİNDİ (cədvəl={}, {} ms, geri qaytarıla bilməz): {}",
+                affected, table, millis, render(sql, params));
+    }
+
     private static void log(String format, Object... args) {
         if (showSql) {
             logger.info(format, args);
