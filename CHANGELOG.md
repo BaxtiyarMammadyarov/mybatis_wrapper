@@ -1,5 +1,35 @@
 # Dəyişikliklər
 
+## 1.1.0
+
+Geriyə uyğundur: mövcud kodda dəyişiklik lazım deyil.
+
+### DTO-ya çevirmə (yeni)
+
+- **`executeAs(row -> new Dto(...))`:** nəticəni funksiya ilə `List<T>`-yə çevirir. Funksiya hər sətri **`Row`** kimi alır.
+- **`executeAs(Dto.class)`:** sinfə görə avtomatik: `record`, parametrsiz konstruktoru olan sinif (Lombok `@Data`), skalyar tip
+  (`executeAs(String.class)` bir sütunlu sorğu üçün) və ya `Map`. Sütun → sahə adı alt xətt / hərf böyüklüyü nəzərə alınmadan
+  (`fk_item_id` → `fkItemId`); dəyərlər sahənin tipinə çevrilir (`numeric` → `Long`, `Timestamp` → `LocalDate`, mətn → enum ...).
+  Dəqiqlik itirən çevrilmə (`1.5` → `Integer`) xəta verir.
+- **`executeOne(fn)` / `executeOne(Dto.class)`:** `Optional<T>`; birdən çox sətir → `TooManyResultsException`.
+- **`SelectTable.mapTo(Dto.class)` / `mapTo(fn)`:** DTO siyahısı + say, **`SelectResult<T>`**
+  `withCount()` yoxdursa `totalCount` = siyahının ölçüsü.
+- **`Row`:** nəticə sətri (`LinkedHashMap<String, Object>`), tipli getter-lərlə: `getString`, `getLong`, `getBigDecimal`,
+  `getLocalDate`, `get(key, Type.class)`, `as(Dto.class)`. `SelectTable.getList()` elementləri artıq `Row`-dur
+  (`Map` kimi işləyir, köhnə kod dəyişmir).
+- **`DtoMapper.map(map, Dto.class)`:** eyni avtomatik çevirmə istənilən `Map` üçün.
+- Yeni xəta: **`DtoMappingException`** (`IllegalStateException`-dan).
+
+### Cursor (yeni)
+
+- **`cursor()` / `cursor(Dto.class)` / `cursor(row -> ...)`:** MyBatis `Cursor` üzərində **`QueryCursor<T>`** (`Iterable`,
+  `Closeable`, `stream()`). Sətirlər DB-dən hissə-hissə (fetchSize 1000) oxunur, hər sətir iterasiya zamanı çevrilir.
+  try-with-resources ilə bağlanır; `stream()` bağlananda cursor da bağlanır.
+- **`forEach(Dto.class, dto -> ...)`**, `forEach(fn, action)`, `forEach(row -> ...)`: cursor-u açır, emal edir və
+  (xəta olsa da) bağlayır; emal olunan sətir sayını qaytarır.
+- Spring-də cursor aktiv transaction tələb edir (`readOnly = true` olar); yoxdursa DB-yə getmədən `IllegalStateException`.
+- `GenericMyBatisMapper`-ə `selectDynamicCursor` və `selectDynamicLimited` əlavə olundu.
+
 ## 1.0.1
 
 ### DELETE (yeni)

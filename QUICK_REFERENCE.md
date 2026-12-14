@@ -18,6 +18,7 @@ SelectTable r = MyBatisQuery.from(Table.TABLE_NAME)            // və ya from(Ta
 
 r.getList();        // List<Map<String,Object>>, açarlar camelCase
 r.getTotalCount();  // withCount() ilə
+r.mapTo(Dto.class);       // SelectResult<Dto>: DTO siyahısı + say
 ```
 
 ## Sütun sabitləri
@@ -101,6 +102,39 @@ r.getTotalCount();  // withCount() ilə
 |---|---|
 | `execute()` | default SqlSession (Spring-də avtomatik) |
 | `execute(sqlSession)` | öz session-unuz |
+
+Hər metodun `(sqlSession, ...)` forması da var.
+
+## DTO-ya çevirmə
+
+```java
+List<Dto> a = query.executeAs(row -> new Dto(row.getString("id"), row.getBigDecimal("totalPrice")));
+List<Dto> b = query.executeAs(Dto.class);                 // record / @Data sinif; fk_item_id -> fkItemId
+List<String> ids = query.select(T.ID).executeAs(String.class);   // bir sütun -> skalyar
+Optional<Dto> one = query.filter(T.ID, Op.EQUAL, id).executeOne(Dto.class);   // >1 sətir -> TooManyResultsException
+Optional<String> s = query.executeOne(row -> row.getString("name"));
+
+SelectResult<Dto> page = query.page(0, 20).withCount().execute().mapTo(Dto.class);  // və ya mapTo(fn)
+page.getList(); page.getTotalCount();   // withCount() yoxdursa totalCount = list.size()
+```
+`Row`: `getString`, `getInteger`, `getLong`, `getDouble`, `getBigDecimal`, `getBoolean`, `getLocalDate`, `getLocalDateTime`,
+`get(key, Type.class)`, `as(Dto.class)`. Açar camelCase və ya snake_case. Çevrilməyən dəyər → `DtoMappingException`.
+`executeAs` COUNT işlətmir.
+
+## Cursor (böyük nəticə)
+
+```java
+@Transactional(readOnly = true)          // Spring-də məcburi
+long n = query.forEach(Dto.class, dto -> write(dto));            // avtomatik bağlanır
+query.forEach(row -> new Dto(...), dto -> write(dto));
+query.forEach(row -> write(row));
+
+try (QueryCursor<Dto> c = query.cursor(Dto.class)) {             // və ya cursor(row -> ...), cursor()
+    for (Dto dto : c) { ... }                                    // hər sətir oxunanda çevrilir (lazy)
+}
+try (Stream<Dto> s = query.cursor(Dto.class).stream()) { ... }   // Stream bağlananda cursor da bağlanır
+```
+fetchSize = 1000 · bir dəfə iterasiya · `withCount()` nəzərə alınmır · PostgreSQL-də hissə-hissə oxuma üçün transaction lazımdır
 
 ## INSERT
 

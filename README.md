@@ -22,6 +22,30 @@ result.getList();        // [{id: "...", operationDate: 20260911154600, fkOperat
 result.getTotalCount();  // 337
 ```
 
+Nəticəni birbaşa DTO kimi almaq: funksiya ilə (əsas yol) və ya sinfə görə avtomatik:
+
+```java
+List<CashFlowDto> list = MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .select(CashFlow.ID, CashFlow.TOTAL_PRICE)
+    .filter(CashFlow.STATUS, Op.EQUAL, "A")
+    .executeAs(row -> new CashFlowDto(row.getString("id"), row.getBigDecimal("totalPrice")));
+
+List<CashFlowDto> same = query.executeAs(CashFlowDto.class);                     // total_price -> totalPrice
+Optional<CashFlowDto> one = query.filter(CashFlow.ID, Op.EQUAL, id).executeOne(CashFlowDto.class);
+SelectResult<CashFlowDto> page = query.page(0, 20).withCount().execute().mapTo(CashFlowDto.class);
+```
+
+Böyük nəticəni yaddaşa yükləmədən, cursor ilə sətir-sətir (hər sətir oxunanda DTO-ya çevrilir):
+
+```java
+@Transactional(readOnly = true)
+public void export(Writer out) {
+    MyBatisQuery.from(CashFlow.TABLE_NAME)
+        .filter(CashFlow.STATUS, Op.EQUAL, "A")
+        .forEach(CashFlowDto.class, dto -> write(out, dto));      // cursor avtomatik bağlanır
+}
+```
+
 ```java
 MyBatisInsert.into(CashFlow.TABLE_NAME).rows(flows).batchSize(500).execute();
 
@@ -40,6 +64,10 @@ MyBatisDelete.from(CashFlow.TABLE_NAME)
 ## Xüsusiyyətlər
 
 - **Fluent API:** select, join, filter, group by, having, order by, səhifələmə.
+- **DTO-ya çevirmə:** `executeAs(row -> new Dto(...))` (funksiya, tipli `Row` getter-ləri ilə) və ya
+  `executeAs(Dto.class)` (record / Lombok sinfi, ada görə avtomatik, tip çevrilməsi ilə); `executeOne`; say ilə: `execute().mapTo(...)` → `SelectResult`.
+- **Cursor:** böyük nəticə üçün `forEach(...)` / `cursor(...)` — MyBatis `Cursor` üzərində, sətirlər hissə-hissə oxunur və
+  lazy çevrilir, resurslar avtomatik (və ya try-with-resources ilə) bağlanır.
 - **INSERT / UPDATE:** model obyektindən bütün sütunlarla insert, çox sətirli batch insert; WHERE-i məcburi və sərt olan update
   (şərtin dəyəri boş gələrsə xəta, bütün cədvəl heç vaxt yenilənmir).
 - **DELETE (fiziki silmə, diqqətli istifadə edin!):** eyni məcburi/sərt WHERE qaydaları update kimidir, əlavə olaraq
@@ -81,7 +109,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'az.mbm:mybatis-fluent-builder:1.0.0'
+    implementation 'az.mbm:mybatis-fluent-builder:1.1.0'
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.3'
     runtimeOnly 'org.postgresql:postgresql:42.6.0'
 }
@@ -115,7 +143,8 @@ Paket strukturu:
 
 ```
 az.mbm.wapper
-├── core       MyBatisQuery (giriş nöqtəsi), SelectTable, MyBatisQuerySession, SqlLogging, InvalidQueryException
+├── core       MyBatisQuery (giriş nöqtəsi), SelectTable, Row, DtoMapper, SelectResult, QueryCursor,
+│              MyBatisInsert/Update/Delete, MyBatisQuerySession, SqlLogging, InvalidQueryException
 ├── query      QueryContext (sorğunun modeli), OrderByResolver
 ├── provider   DynamicSqlProvider (QueryContext -> SQL)
 ├── mapper     GenericMyBatisMapper (@SelectProvider)

@@ -12,11 +12,15 @@ import az.mbm.wapper.query.QueryContext.AggregateColumn;
 import az.mbm.wapper.query.QueryContext.OrderByColumn;
 import az.mbm.wapper.provider.DynamicSqlProvider;
 import az.mbm.wapper.mapper.GenericMyBatisMapper;
+import org.apache.ibatis.exceptions.TooManyResultsException;
+import org.apache.ibatis.session.RowBounds;
 import org.apache.ibatis.session.SqlSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * MyBatis Fluent Query Builder
@@ -537,16 +541,7 @@ public class MyBatisQuery {
     }
 
     public SelectTable execute(SqlSession session) {
-        // Sıralama xətalarını MyBatis-ə getməmiş, aydın şəkildə ver (InvalidQueryException)
-        az.mbm.wapper.query.OrderByResolver.resolve(context);
-        // Kilid qaydaları və transaction - DB-yə getmədən aydın xəta
-        az.mbm.wapper.query.LockClause.validate(context);
-        if (context.getLockMode() != null && !context.isOnlyCount()) {
-            TransactionGuard.requireTransaction(session, "SELECT ... " + context.getLockMode().getSql());
-        }
-
-
-        GenericMyBatisMapper mapper = session.getMapper(GenericMyBatisMapper.class);
+        GenericMyBatisMapper mapper = prepare(session);
 
         List<Map<String, Object>> resultList = new ArrayList<>();
         Integer totalCount = 0;
@@ -554,7 +549,7 @@ public class MyBatisQuery {
         // Execute data query
         if (!context.isOnlyCount()) {
             long start = System.nanoTime();
-            resultList = toCamelCaseKeys(mapper.selectDynamic(createContext()));
+            resultList = toRows(mapper.selectDynamic(createContext()));
             SqlLogging.logResult("select", (System.nanoTime() - start) / 1_000_000, resultList.size() + " rows");
         }
 
@@ -570,22 +565,211 @@ public class MyBatisQuery {
         return result;
     }
 
+    // ============ DTO Methods ============
+
+    /**
+     * Nəticəni sinfə görə avtomatik DTO siyahısına çevirir: sütun adı -> sahə adı (fk_item_id -> fkItemId),
+     * dəyərlər sahənin tipinə çevrilir. record, parametrsiz konstruktoru olan sinif (Lombok @Data) və ya
+     * skalyar tip (bir sütunlu sorğu üçün: String, Long, BigDecimal ...) ola bilər. Bax {@link DtoMapper}.
+     * <pre>
+     * List&lt;CashFlowDto&gt; list = query.executeAs(CashFlowDto.class);
+     * List&lt;String&gt; ids = MyBatisQuery.from(CashFlow.TABLE_NAME).select(CashFlow.ID).executeAs(String.class);
+     * </pre>
+     * COUNT sorğusu icra olunmur (withCount() nəzərə alınmır); say da lazımdırsa
+     * {@code execute().mapTo(Dto.class)} -> {@link SelectResult}.
+     */
+    public <T> List<T> executeAs(Class<T> type) {
+        return executeAs(MyBatisQuerySession.get(), type);
+    }
+
+    public <T> List<T> executeAs(SqlSession session, Class<T> type) {
+        return executeAs(session, DtoMapper.of(type));
+    }
+
+    /**
+     * Nəticəni funksiya ilə DTO siyahısına çevirir. Funksiya hər sətri {@link Row} kimi alır
+     * (açarlar camelCase, tipli getter-lər: getString, getLong, getBigDecimal ...):
+     * <pre>
+     * List&lt;CashFlowDto&gt; list = MyBatisQuery.from(CashFlow.TABLE_NAME)
+     *     .select(CashFlow.ID, CashFlow.TOTAL_PRICE)
+     *     .filter(CashFlow.STATUS, Op.EQUAL, "A")
+     *     .executeAs(row -&gt; new CashFlowDto(row.getString("id"), row.getBigDecimal("totalPrice")));
+     * </pre>
+     * COUNT sorğusu icra olunmur; say da lazımdırsa {@code execute().mapTo(fn)} -> {@link SelectResult}.
+     */
+    public <T> List<T> executeAs(Function<? super Row, ? extends T> mapper) {
+        return executeAs(MyBatisQuerySession.get(), mapper);
+    }
+
+    public <T> List<T> executeAs(SqlSession session, Function<? super Row, ? extends T> mapper) {
+        requireMapper(mapper);
+        return SelectTable.mapRows(selectRows(session), mapper);
+    }
+
+    /**
+     * Tək nəticəni sinfə görə DTO-ya çevirir: sətir yoxdursa Optional.empty().
+     * Birdən çox sətir varsa {@link TooManyResultsException} (DB-dən ən çox 2 sətir oxunur).
+     * <pre>
+     * Optional&lt;CashFlowDto&gt; dto = MyBatisQuery.from(CashFlow.TABLE_NAME)
+     *     .filter(CashFlow.ID, Op.EQUAL, id)
+     *     .executeOne(CashFlowDto.class);
+     * </pre>
+     */
+    public <T> Optional<T> executeOne(Class<T> type) {
+        return executeOne(MyBatisQuerySession.get(), type);
+    }
+
+    public <T> Optional<T> executeOne(SqlSession session, Class<T> type) {
+        return executeOne(session, DtoMapper.of(type));
+    }
+
+    /**
+     * Tək nəticəni funksiya ilə çevirir, bax {@link #executeOne(Class)}. Funksiya null qaytararsa Optional.empty().
+     * <pre>
+     * Optional&lt;String&gt; name = query.filter(CashFlow.ID, Op.EQUAL, id).executeOne(row -&gt; row.getString("name"));
+     * </pre>
+     */
+    public <T> Optional<T> executeOne(Function<? super Row, ? extends T> mapper) {
+        return executeOne(MyBatisQuerySession.get(), mapper);
+    }
+
+    public <T> Optional<T> executeOne(SqlSession session, Function<? super Row, ? extends T> mapper) {
+        requireMapper(mapper);
+        GenericMyBatisMapper genericMapper = prepare(session);
+        long start = System.nanoTime();
+        List<Map<String, Object>> rows = toRows(genericMapper.selectDynamicLimited(createContext(), new RowBounds(0, 2)));
+        SqlLogging.logResult("select", (System.nanoTime() - start) / 1_000_000, rows.size() + " rows");
+        if (rows.size() > 1) {
+            throw new TooManyResultsException("executeOne: sorğu birdən çox sətir qaytardı (" + context.getFromTable()
+                    + "). Filtri dəqiqləşdirin və ya executeAs istifadə edin.");
+        }
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(SelectTable.mapRows(rows, mapper).get(0));
+    }
+
+    // ============ Cursor Methods ============
+
+    /**
+     * Böyük nəticəni yaddaşa yükləmədən, sətir-sətir oxumaq üçün cursor açır. Hər sətir iterasiya zamanı
+     * {@link Row} kimi verilir. <b>Mütləq bağlayın</b> (try-with-resources), bax {@link QueryCursor}.
+     * Spring-də @Transactional (readOnly = true da olar) tələb olunur. COUNT sorğusu icra olunmur.
+     */
+    public QueryCursor<Row> cursor() {
+        return cursor(MyBatisQuerySession.get());
+    }
+
+    public QueryCursor<Row> cursor(SqlSession session) {
+        return cursor(session, Function.identity());
+    }
+
+    /**
+     * Cursor, hər sətir oxunduqca funksiya ilə DTO-ya çevrilir (lazy):
+     * <pre>
+     * try (QueryCursor&lt;CashFlowDto&gt; cursor = query.cursor(row -&gt; new CashFlowDto(row.getString("id")))) {
+     *     for (CashFlowDto dto : cursor) { ... }
+     * }
+     * </pre>
+     */
+    public <T> QueryCursor<T> cursor(Function<? super Row, ? extends T> mapper) {
+        return cursor(MyBatisQuerySession.get(), mapper);
+    }
+
+    public <T> QueryCursor<T> cursor(SqlSession session, Function<? super Row, ? extends T> mapper) {
+        requireMapper(mapper);
+        GenericMyBatisMapper genericMapper = prepare(session);
+        TransactionGuard.requireReadTransaction(session, "cursor()");
+        return new QueryCursor<>(genericMapper.selectDynamicCursor(createContext()), mapper);
+    }
+
+    /** Cursor, hər sətir oxunduqca sinfə görə DTO-ya çevrilir, bax {@link DtoMapper} */
+    public <T> QueryCursor<T> cursor(Class<T> type) {
+        return cursor(MyBatisQuerySession.get(), type);
+    }
+
+    public <T> QueryCursor<T> cursor(SqlSession session, Class<T> type) {
+        return cursor(session, DtoMapper.of(type));
+    }
+
+    /**
+     * Bütün sətirləri cursor ilə bir-bir oxuyub action-a verir; cursor sonda (xəta olsa da) avtomatik bağlanır.
+     * Emal olunan sətir sayını qaytarır.
+     * <pre>
+     * long n = query.forEach(row -&gt; csv.write(row.getString("id"), row.getBigDecimal("totalPrice")));
+     * </pre>
+     */
+    public long forEach(Consumer<? super Row> action) {
+        return forEach(MyBatisQuerySession.get(), action);
+    }
+
+    public long forEach(SqlSession session, Consumer<? super Row> action) {
+        return forEach(session, Function.identity(), action);
+    }
+
+    /** forEach, hər sətir funksiya ilə DTO-ya çevrilib verilir: {@code forEach(CashFlowDto::fromRow, dto -> ...)} */
+    public <T> long forEach(Function<? super Row, ? extends T> mapper, Consumer<? super T> action) {
+        return forEach(MyBatisQuerySession.get(), mapper, action);
+    }
+
+    public <T> long forEach(SqlSession session, Function<? super Row, ? extends T> mapper, Consumer<? super T> action) {
+        Objects.requireNonNull(action, "action");
+        try (QueryCursor<T> cursor = cursor(session, mapper)) {
+            for (T item : cursor) {
+                action.accept(item);
+            }
+            return cursor.getFetchedCount();
+        }
+    }
+
+    /** forEach, hər sətir sinfə görə DTO-ya çevrilib verilir: {@code forEach(CashFlowDto.class, dto -> ...)} */
+    public <T> long forEach(Class<T> type, Consumer<? super T> action) {
+        return forEach(MyBatisQuerySession.get(), type, action);
+    }
+
+    public <T> long forEach(SqlSession session, Class<T> type, Consumer<? super T> action) {
+        return forEach(session, DtoMapper.of(type), action);
+    }
+
+    // ============ Execute internals ============
+
+    /** Sıralama və kilid qaydalarını yoxlayır (DB-yə getmədən aydın xəta), mapper-i qaytarır */
+    private GenericMyBatisMapper prepare(SqlSession session) {
+        Objects.requireNonNull(session, "session");
+        // Sıralama xətalarını MyBatis-ə getməmiş, aydın şəkildə ver (InvalidQueryException)
+        az.mbm.wapper.query.OrderByResolver.resolve(context);
+        // Kilid qaydaları və transaction - DB-yə getmədən aydın xəta
+        az.mbm.wapper.query.LockClause.validate(context);
+        if (context.getLockMode() != null && !context.isOnlyCount()) {
+            TransactionGuard.requireTransaction(session, "SELECT ... " + context.getLockMode().getSql());
+        }
+        return session.getMapper(GenericMyBatisMapper.class);
+    }
+
+    /** Yalnız data sorğusu (COUNT yox) */
+    private List<Map<String, Object>> selectRows(SqlSession session) {
+        GenericMyBatisMapper mapper = prepare(session);
+        long start = System.nanoTime();
+        List<Map<String, Object>> rows = toRows(mapper.selectDynamic(createContext()));
+        SqlLogging.logResult("select", (System.nanoTime() - start) / 1_000_000, rows.size() + " rows");
+        return rows;
+    }
+
+    private static void requireMapper(Object mapper) {
+        if (mapper == null) {
+            throw new IllegalArgumentException("mapper null ola bilməz");
+        }
+    }
+
     /**
      * Nəticə açarlarını snake_case-dən camelCase-ə çevirir (fk_currency_id -> fkCurrencyId),
      * model sahələri ilə eyni adlar olsun deyə. Alt xətt olmayan açarlar olduğu kimi qalır.
+     * Sətirlər {@link Row} tipindədir (LinkedHashMap).
      */
-    private static List<Map<String, Object>> toCamelCaseKeys(List<Map<String, Object>> rows) {
+    private static List<Map<String, Object>> toRows(List<Map<String, Object>> rows) {
         List<Map<String, Object>> converted = new ArrayList<>(rows.size());
         for (Map<String, Object> row : rows) {
-            if (row == null) {
-                converted.add(null);
-                continue;
-            }
-            Map<String, Object> newRow = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> e : row.entrySet()) {
-                newRow.put(az.mbm.wapper.query.OrderByResolver.snakeToCamel(e.getKey()), e.getValue());
-            }
-            converted.add(newRow);
+            converted.add(Row.fromColumns(row));
         }
         return converted;
     }

@@ -1,6 +1,6 @@
 # İstifadə Kılavuzu
 
-Bu sənəd `MyBatisQuery` (SELECT), `MyBatisInsert` və `MyBatisUpdate` API-sini tam izah edir. Qurulma üçün [README.md](README.md), Spring təfərrüatları üçün
+Bu sənəd `MyBatisQuery` (SELECT, DTO-ya çevirmə, cursor), `MyBatisInsert`, `MyBatisUpdate` və `MyBatisDelete` API-sini tam izah edir. Qurulma üçün [README.md](README.md), Spring təfərrüatları üçün
 [SPRING_INTEGRATION.md](SPRING_INTEGRATION.md), model generasiyası üçün [MODEL_GENERATOR.md](MODEL_GENERATOR.md).
 
 Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFlow`, `Product`, `Warehouse`)
@@ -22,8 +22,10 @@ Nümunələrdə istifadə olunan modellər (`CashFlow`, `CashItem`, `WarehouseFl
 12. [INSERT](#12-insert)
 13. [UPDATE](#13-update)
 14. [Kilidləmə: pessimistic və optimistic](#14-kilidləmə-pessimistic-və-optimistic)
-15. [Tam nümunə: hesabat servisi](#15-tam-nümunə-hesabat-servisi)
-16. [Diqqət ediləcək məqamlar](#16-diqqət-ediləcək-məqamlar)
+15. [DTO-ya çevirmə: executeAs və executeOne](#15-dto-ya-çevirmə-executeas-və-executeone)
+16. [Cursor: böyük nəticəni sətir-sətir oxumaq](#16-cursor-böyük-nəticəni-sətir-sətir-oxumaq)
+17. [Tam nümunə: hesabat servisi](#17-tam-nümunə-hesabat-servisi)
+18. [Diqqət ediləcək məqamlar](#18-diqqət-ediləcək-məqamlar)
 
 ---
 
@@ -380,6 +382,11 @@ Nəticə haqqında:
 - **NULL dəyərli sütunlar** MyBatis-in standart davranışına görə Map-ə düşmür. Həmişə görünməsini istəyirsinizsə:
   `mybatis.configuration.call-setters-on-nulls: true`.
 - **Tiplər:** `numeric` → `BigDecimal`, `bigint` → `Long`, `double precision` → `Double` və s. JDBC sürücüsü necə qaytarırsa, elə qalır.
+- **Sətirlər `Row` tipindədir** (`LinkedHashMap<String, Object>`), `Map` kimi işləyir, üstəlik tipli getter-lər var:
+  `row.getLong("fkItemId")`, `row.getBigDecimal("totalPrice")`.
+
+`Map` əvəzinə DTO lazımdırsa: [15. DTO-ya çevirmə](#15-dto-ya-çevirmə-executeas-və-executeone).
+Nəticə böyükdürsə (export, batch emal): [16. Cursor](#16-cursor-böyük-nəticəni-sətir-sətir-oxumaq).
 
 ## 10. SQL loglama
 
@@ -409,7 +416,9 @@ INFO az.mbm.wapper.sql : [count] 30 ms, count=247
 | Xəta | Nə vaxt | Tövsiyə |
 |---|---|---|
 | `InvalidQueryException` (`IllegalArgumentException`-dan) | Naməlum sıralama sahəsi, yanlış istiqamət; UPDATE-də boş WHERE dəyəri; INSERT/UPDATE-də yanlış sütun adı | 400 Bad Request-ə çevirin |
-| `IllegalStateException` | Default `SqlSession` qurulmayıb; `forUpdate()` transaction-sız | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)`; `@Transactional` |
+| `IllegalStateException` | Default `SqlSession` qurulmayıb; `forUpdate()` / `cursor()` transaction-sız | Spring-də `mybatis-spring-boot-starter`, ya da `execute(session)`; `@Transactional` |
+| `DtoMappingException` (`IllegalStateException`-dan) | `executeAs` / `Row.getXxx`: DTO qurula bilmir, dəyər tipə çevrilə bilmir | DTO-nu düzəldin (500) |
+| `TooManyResultsException` (MyBatis) | `executeOne` birdən çox sətir tapdı | Filtri dəqiqləşdirin |
 | `OptimisticLockException` | `optimisticLock(...)` ilə UPDATE heç bir sətri dəyişmədi | 409 Conflict-ə çevirin |
 | `CannotAcquireLockException` (Spring) | `noWait()`, `lock_timeout`, deadlock | 409 Conflict və ya təkrar cəhd |
 | `BadSqlGrammarException` / `PersistenceException` | SQL-də səhv: naməlum sütun, tip uyğunsuzluğu | Logda SQL-ə baxın ([10](#10-sql-loglama)) |
@@ -698,7 +707,166 @@ Qaydalar:
 - Insert-də version-un başlanğıc dəyərini (0) özünüz verin və ya DB default-u (`DEFAULT 0`) istifadə edin.
 - Tarix token-i kimi istifadə edəndə dəqiqlik vacibdir: saniyə dəqiqliyində eyni saniyədə iki dəyişiklik toqquşmanı gizlədə bilər. Ədədi version daha etibarlıdır.
 
-## 15. Tam nümunə: hesabat servisi
+## 15. DTO-ya çevirmə: executeAs və executeOne
+
+Nəticəni `Map` əvəzinə birbaşa DTO kimi almaq üçün iki yol var. Hər ikisi kitabxananın öz Java kodudur (`DtoMapper`):
+MyBatis yalnız sətirləri `Map` kimi qaytarır, DTO-ya çevirməni MyBatis yox, kitabxana edir.
+
+| Metod | Necə çevirir | Qaytarır |
+|---|---|---|
+| `executeAs(row -> new Dto(...))` | **Sizin funksiyanız** (əsas yol): hər sətir `Row` kimi verilir | `List<T>` |
+| `executeAs(Dto.class)` | Avtomatik: sütun adı → sahə adı | `List<T>` |
+| `executeOne(row -> ...)` / `executeOne(Dto.class)` | Eyni, tək sətir üçün | `Optional<T>` |
+| `execute().mapTo(fn)` / `execute().mapTo(Dto.class)` | Eyni, say ilə birlikdə | `SelectResult<T>` |
+
+Hamısının `SqlSession` qəbul edən forması da var: `executeAs(sqlSession, Dto.class)`.
+
+### Funksiya ilə (executeAs)
+
+Funksiya hər sətri `Row` kimi alır. `Row` adi `Map`-dir (açarlar camelCase), üstəlik tipli getter-ləri var.
+Getter dəyəri lazım olan tipə çevirir: DB `numeric` qaytarsa da `getLong` `Long` verir.
+
+```java
+List<CashFlowDto> list = MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .select(CashFlow.ID, CashFlow.TOTAL_PRICE, CashFlow.OPERATION_DATE, CashItem.NAME)
+    .leftJoin(CashItem.TABLE_NAME, CashFlow.FK_CASH_ITEM_ID, CashItem.ID).done()
+    .filter(CashFlow.STATUS, Op.EQUAL, "A")
+    .executeAs(row -> new CashFlowDto(
+        row.getString("id"),
+        row.getBigDecimal("totalPrice"),
+        row.getLong("operationDate"),
+        row.getString("name")));
+
+// method reference da olar
+List<CashFlowDto> list = query.executeAs(CashFlowDto::fromRow);
+```
+
+| `Row` metodu | Qaytarır |
+|---|---|
+| `getString`, `getInteger`, `getLong`, `getDouble`, `getBigDecimal`, `getBoolean` | Çevrilmiş dəyər və ya `null` |
+| `getLocalDate`, `getLocalDateTime` | `Timestamp` / `Date` / `OffsetDateTime`-dan çevrilmiş |
+| `get(key, Type.class)` | İstənilən dəstəklənən tip (enum, `UUID`, `Instant`, `OffsetDateTime` ...) |
+| `as(Dto.class)` | Bütün sətri DTO-ya (aşağıdakı avtomatik qaydalarla) |
+| `get(key)` | `Map.get`, dəyər olduğu kimi |
+
+Açar camelCase və ya snake_case yazıla bilər: `row.getLong("fk_item_id")` = `row.getLong("fkItemId")`.
+Sütun yoxdursa və ya NULL-dırsa `null` qaytarılır.
+
+### Sinif ilə (executeAs)
+
+```java
+List<CashFlowDto> list = query.executeAs(CashFlowDto.class);
+
+// bir sütunlu sorğu: skalyar tip
+List<String> ids = MyBatisQuery.from(CashFlow.TABLE_NAME).select(CashFlow.ID).executeAs(String.class);
+Optional<Long> count = MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .agg(Agg.COUNT, CashFlow.ID, "cnt").executeOne(Long.class);
+```
+
+| DTO növü | Necə qurulur |
+|---|---|
+| `record` | Kanonik konstruktor ilə. Nəticədə olmayan komponent `null` (primitivdə `0` / `false`) |
+| Adi sinif (Lombok `@Data` + `@NoArgsConstructor`) | Parametrsiz konstruktor (private də olar) + sahələr (üst siniflərinki də). `static` / `final` sahələr atlanır |
+| Skalyar: `String`, `Long`, `BigDecimal`, `LocalDate`, enum ... | Sətirdə **bir** sütun olmalıdır, onun dəyəri qaytarılır |
+| `Map` / `Row` | Sətrin özü |
+
+- **Ad uyğunlaşdırması:** alt xətt və hərf böyüklüyü nəzərə alınmır: `fk_item_id`, `fkItemId`, `FK_ITEM_ID` → `fkItemId` sahəsi.
+  Fərqli ad lazımdırsa SELECT-də alias verin: `selectAs(CashItem.NAME, "itemName")`.
+- **DTO-da olmayan sütunlar atlanır**, DTO-nun nəticədə olmayan sahələri default dəyərində qalır.
+- **Tip çevrilməsi:** ədədlər bir-birinə (`numeric` → `Long`, `Integer`, `Double` ...), mətn → ədəd/enum/`UUID`,
+  `Timestamp` → `LocalDateTime` / `LocalDate` / `Instant` / `OffsetDateTime`, `0/1`, `"t"/"f"` → `boolean`.
+  Tam tipə çevirəndə kəsr hissə və ya daşma varsa (`1.5` → `Integer`) xəta verilir, dəqiqlik sakitcə itmir.
+- **Xəta:** `DtoMappingException` (`IllegalStateException`-dan): parametrsiz konstruktor yoxdur, dəyər çevrilə bilmir
+  (mesajda sütun və sahə adı olur), skalyar tipə çox sütunlu sətir. Bu, kod səhvidir, 500-ə uyğundur.
+- Sinfin strukturu bir dəfə oxunub yadda saxlanılır; təkrar çağırışlar reflection-u yenidən etmir.
+
+### Tək nəticə (executeOne)
+
+```java
+Optional<CashFlowDto> dto = MyBatisQuery.from(CashFlow.TABLE_NAME)
+    .filter(CashFlow.ID, Op.EQUAL, id)
+    .executeOne(CashFlowDto.class);
+
+CashFlowDto found = dto.orElseThrow(() -> new NotFoundException(id));
+```
+
+Sətir yoxdursa `Optional.empty()`. Birdən çox sətir varsa MyBatis-in `TooManyResultsException`-ı (DB-dən ən çox 2 sətir oxunur).
+
+### Say ilə birlikdə (səhifələmə)
+
+`executeAs` COUNT sorğusunu icra etmir. Siyahı + ümumi say lazımdırsa `execute()`-dən sonra çevirin:
+
+```java
+SelectResult<CashFlowDto> page = query
+    .page(dto.getPageNumber(), dto.getPageSize())
+    .withCount()
+    .execute()
+    .mapTo(CashFlowDto.class);            // və ya .mapTo(row -> ...)
+
+page.getList();         // List<CashFlowDto>
+page.getTotalCount();   // withCount() ilə: ümumi say; onsuz: getList().size()
+```
+
+## 16. Cursor: böyük nəticəni sətir-sətir oxumaq
+
+`execute()` / `executeAs()` bütün nəticəni yaddaşa yükləyir. Yüz minlərlə sətir (export, hesabat faylı, batch emal) üçün
+cursor istifadə edin: sətirlər DB-dən hissə-hissə (hər dəfə 1000) oxunur və **iterasiya zamanı, bir-bir** DTO-ya çevrilir.
+
+| Metod | Qaytarır | Bağlanma |
+|---|---|---|
+| `forEach(Dto.class, dto -> ...)` | Emal olunan sətir sayı (`long`) | **Avtomatik** (xəta olsa da) |
+| `forEach(row -> ..., dto -> ...)` | — | Avtomatik |
+| `forEach(row -> ...)` | — | Avtomatik |
+| `cursor(Dto.class)` / `cursor(row -> ...)` / `cursor()` | `QueryCursor<T>` | **Siz bağlayırsınız** (try-with-resources) |
+
+Hamısının `SqlSession` qəbul edən forması da var.
+
+```java
+// 1. Ən sadə: callback, cursor özü bağlanır
+@Transactional(readOnly = true)
+public long exportFlows(Writer out) {
+    return MyBatisQuery.from(CashFlow.TABLE_NAME)
+        .select(CashFlow.ID, CashFlow.TOTAL_PRICE)
+        .filter(CashFlow.STATUS, Op.EQUAL, "A")
+        .orderBy(CashFlow.ID, "ASC")
+        .forEach(row -> new CashFlowDto(row.getString("id"), row.getBigDecimal("totalPrice")),
+                 dto -> write(out, dto));
+}
+
+// 2. Iterator: try-with-resources məcburidir
+@Transactional(readOnly = true)
+public void process() {
+    try (QueryCursor<CashFlowDto> cursor = query.cursor(CashFlowDto.class)) {
+        for (CashFlowDto dto : cursor) {
+            handle(dto);
+        }
+    }
+}
+
+// 3. Stream: Stream bağlananda cursor da bağlanır
+@Transactional(readOnly = true)
+public BigDecimal total() {
+    try (Stream<CashFlowDto> stream = query.cursor(CashFlowDto.class).stream()) {
+        return stream.map(CashFlowDto::getTotalPrice).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+}
+```
+
+Qaydalar:
+
+- **Spring-də `@Transactional` məcburidir** (`readOnly = true` kifayətdir). Transaction olmadan `SqlSessionTemplate`
+  session-u sorğu bitən kimi bağlayır; buna görə cursor DB-yə getmədən `IllegalStateException` verir.
+- **PostgreSQL:** sətirlər hissə-hissə yalnız transaction daxilində (autocommit=false) gəlir; əks halda sürücü bütün nəticəni
+  yaddaşa yükləyir. Spring-siz istifadədə `factory.openSession()` (autocommit=false) istifadə edin.
+- **Bağlayın.** `cursor(...)` açıq bağlantı/ResultSet saxlayır. `forEach` bunu özü edir; `cursor` üçün try-with-resources.
+  `close()`-u təkrar çağırmaq təhlükəsizdir; tam oxunmadan bağlamaq olar.
+- **Bir dəfə iterasiya** oluna bilər: ikinci `iterator()` / `stream()` → `IllegalStateException`.
+- **Lazy çevirmə:** mapper funksiyası sətir oxunanda çağırılır, bütün nəticə üçün əvvəlcədən yox.
+- `filter`, `join`, `orderBy`, `page`, `forUpdate` və s. adi sorğudakı kimi işləyir. `withCount()` nəzərə alınmır.
+- Sabit sıra lazımdırsa `orderBy(...)` yazın. `QueryCursor` thread-safe deyil.
+- Cursor bağlananda oxunan sətir sayı və müddət loglanır: `[cursor] 830 ms, 250000 rows`.
+
+## 17. Tam nümunə: hesabat servisi
 
 Custom alias, hesablanmış sütunlar, dinamik sıralama və səhifələmə bir yerdə:
 
@@ -751,7 +919,7 @@ public class WarehouseFlowReportService {
 
 Eyni hesabatın siyahı və cəm sorğusu (alias-sız) üçün: `cheweek_my_batis` layihəsindəki `CashFlowReportService`.
 
-## 16. Diqqət ediləcək məqamlar
+## 18. Diqqət ediləcək məqamlar
 
 | Mövzu | Nə bilməli | Tövsiyə |
 |---|---|---|
@@ -761,3 +929,5 @@ Eyni hesabatın siyahı və cəm sorğusu (alias-sız) üçün: `cheweek_my_bati
 | `caseWhen`, `coalesce`, `concat` dəyərləri | Parametr deyil, escape olunmuş literal kimi yazılır | Təhlükəsizdir, amma SQL logda və plan keşində dəyər görünür; dəyişən dəyər üçün `filter` istifadə edin |
 | `orFilter` | Qrupun bir şərti boş dəyər səbəbindən atlanarsa, qalan şərt tək tətbiq olunur | Axtarış qruplarında hamısına eyni dəyəri verin |
 | Generator | Sxem adı `TABLE_NAME`-ə daxil deyil (`backlog.user` → `user`) | Lazım olduqda sxemi əl ilə yazın |
+| `cursor(...)` | Açıq bağlantı saxlayır; Spring-də transaction-sız işləmir | `forEach(...)` və ya try-with-resources; metodu `@Transactional(readOnly = true)` edin |
+| `executeAs(Dto.class)` | Ada görə uyğunlaşdırır; sütun adı sahə adından fərqlidirsə sahə boş qalır (xəta yoxdur) | SELECT-də alias verin və ya `executeAs(row -> ...)` yazın |

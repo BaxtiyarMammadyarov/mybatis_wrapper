@@ -8,7 +8,7 @@
 repositories { mavenLocal(); mavenCentral() }
 
 dependencies {
-    implementation 'az.mbm:mybatis-fluent-builder:1.0.0'   // log implementasiyası gətirmir, Logback istifadə olunur
+    implementation 'az.mbm:mybatis-fluent-builder:1.1.0'   // log implementasiyası gətirmir, Logback istifadə olunur
     implementation 'org.mybatis.spring.boot:mybatis-spring-boot-starter:3.0.3'
     runtimeOnly 'org.postgresql:postgresql:42.6.0'
 }

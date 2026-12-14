@@ -10,7 +10,7 @@ plugins {
 
 // ─── Layihə məlumatları ───────────────────────────────────────────────────────
 group   = "az.mbm"
-version = "1.0.1"
+version = "1.1.0"
 description = "MyBatis SQL Generate - Fluent Query Builder"
 
 // ─── Java versiyası ───────────────────────────────────────────────────────────
